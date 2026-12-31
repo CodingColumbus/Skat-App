@@ -1,6 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'net/controller.dart';
 import 'state/settings.dart';
+import 'state/storage.dart';
+import 'ui/game_screen.dart';
+import 'ui/rules_menu_screen.dart';
+import 'ui/stats_screen.dart';
 import 'ui/online_screens.dart';
 import 'ui/rules_screen.dart';
 import 'ui/scorer_screen.dart';
@@ -60,8 +65,31 @@ class _SkatAppState extends State<SkatApp> {
   }
 }
 
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  SavedGame? saved;
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+  }
+
+  Future<void> _reload() async {
+    final g = await SavedGame.load();
+    if (mounted) setState(() => saved = g);
+  }
+
+  void _resume(SavedGame g) {
+    final s = SettingsScope.of(context);
+    final game = g.restore(botDelay: s.botDelay, trickDelay: s.trickDelay);
+    Navigator.push(context, MaterialPageRoute(builder: (_) => GameScreen(controller: LocalController(game, persist: true)))).then((_) => _reload());
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -70,7 +98,7 @@ class HomeScreen extends StatelessWidget {
           clipBehavior: Clip.antiAlias,
           color: primary ? cs.primaryContainer : null,
           child: InkWell(
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => page)),
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => page)).then((_) => _reload()),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
               child: Row(children: [
@@ -88,6 +116,7 @@ class HomeScreen extends StatelessWidget {
             ),
           ),
         );
+    final g = saved;
     return Scaffold(
       body: SafeArea(
         child: ListView(
@@ -97,13 +126,49 @@ class HomeScreen extends StatelessWidget {
             const SizedBox(height: 4),
             Center(child: Text('Spielen · Notieren · Mitspielen', style: Theme.of(context).textTheme.bodyMedium)),
             const SizedBox(height: 28),
+            if (g != null) ...[
+              Card(
+                clipBehavior: Clip.antiAlias,
+                color: cs.tertiaryContainer,
+                child: InkWell(
+                  onTap: () => _resume(g),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                    child: Row(children: [
+                      const Icon(Icons.play_circle_fill, size: 36),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text('Spiel fortsetzen', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                          const SizedBox(height: 2),
+                          Text(g.description, style: Theme.of(context).textTheme.bodySmall),
+                        ]),
+                      ),
+                      IconButton(
+                        tooltip: 'Gespeichertes Spiel löschen',
+                        icon: const Icon(Icons.close),
+                        onPressed: () async {
+                          await SavedGame.clear();
+                          _reload();
+                        },
+                      ),
+                    ]),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
             tile(Icons.style, 'Spielen', '1 bis 4 Spieler an einem Handy, Rest Bots', const SetupScreen(), primary: true),
             const SizedBox(height: 10),
             tile(Icons.wifi_tethering, 'Mehrspieler (WLAN)', 'Mit Freunden auf mehreren Handys, Android + iPhone', const OnlineMenuScreen()),
             const SizedBox(height: 10),
-            tile(Icons.edit_note, 'Punkte notieren', 'Mit Namen, Auto-Wertung und manueller Eingabe', const ScorerScreen()),
+            tile(Icons.edit_note, 'Punkte notieren', 'Mit Namen, Auto-Wertung, Export', const ScorerScreen()),
             const SizedBox(height: 10),
-            tile(Icons.menu_book, 'Regeln', 'Kurz erklärt', const RulesScreen()),
+            tile(Icons.rule, 'Regeln einstellen', 'Ramsch, Kontra, Bockrunden, Vorlagen', const RulesMenuScreen()),
+            const SizedBox(height: 10),
+            tile(Icons.bar_chart, 'Statistik', 'Siege, Punkte, Spielarten', const StatsScreen()),
+            const SizedBox(height: 10),
+            tile(Icons.menu_book, 'Regeln lesen', 'Kurz erklärt', const RulesScreen()),
             const SizedBox(height: 10),
             tile(Icons.settings, 'Einstellungen', 'Kartenblatt, Design, Tempo, Hilfen', const SettingsScreen()),
           ],

@@ -63,7 +63,7 @@ class _HostLobbyScreenState extends State<HostLobbyScreen> {
 
   void _start() {
     final s = SettingsScope.of(context);
-    final hc = server!.startGame(botDelay: s.botDelay, trickDelay: s.trickDelay);
+    final hc = server!.startGame(botDelay: s.botDelay, trickDelay: s.trickDelay, rules: s.rules);
     handedOver = true;
     Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => GameScreen(controller: hc)));
   }
@@ -94,7 +94,9 @@ class _HostLobbyScreenState extends State<HostLobbyScreen> {
                 leading: const Icon(Icons.smart_toy),
                 title: Text('${seats - names.length} Bot${seats - names.length > 1 ? 's' : ''} füllen auf'),
               ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
+            Text('Varianten: ${SettingsScope.of(context).rules.summary}', style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 12),
             FilledButton.icon(onPressed: sv.error == null ? _start : null, icon: const Icon(Icons.play_arrow), label: const Text('Spiel starten')),
           ]);
         },

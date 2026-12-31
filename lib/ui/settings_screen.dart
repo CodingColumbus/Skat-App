@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../logic/cards.dart';
 import '../state/settings.dart';
 import 'card_widget.dart';
+import 'rules_menu_screen.dart';
 import 'suit_shapes.dart';
 
 class SettingsScreen extends StatelessWidget {
@@ -90,6 +91,14 @@ class SettingsScreen extends StatelessWidget {
           subtitle: const Text('Verhindert versehentliches Ausspielen'),
           value: s.doubleTapToPlay,
           onChanged: (v) => s.update(() => s.doubleTapToPlay = v),
+        ),
+        section('Spielregeln'),
+        ListTile(
+          leading: const Icon(Icons.rule),
+          title: const Text('Regeln einstellen'),
+          subtitle: Text(s.rules.summary),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RulesMenuScreen())),
         ),
         section('Aussehen'),
         ListTile(

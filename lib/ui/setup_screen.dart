@@ -43,8 +43,8 @@ class _SetupScreenState extends State<SetupScreen> {
     while (list.length < 3) {
       list.add(SeatInfo(_botPool[b++], true));
     }
-    final g = SkatGame(seats: list, botDelay: s.botDelay, trickDelay: s.trickDelay);
-    Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => GameScreen(controller: LocalController(g))));
+    final g = SkatGame(seats: list, rules: s.rules, botDelay: s.botDelay, trickDelay: s.trickDelay);
+    Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => GameScreen(controller: LocalController(g, persist: true))));
   }
 
   @override
@@ -89,6 +89,8 @@ class _SetupScreenState extends State<SetupScreen> {
               decoration: InputDecoration(labelText: 'Name Spieler ${i + 1}', border: const OutlineInputBorder(), counterText: ''),
             ),
           ),
+        const SizedBox(height: 4),
+        Text('Varianten: ${SettingsScope.of(context).rules.summary} (änderbar in den Einstellungen)', style: Theme.of(context).textTheme.bodySmall),
         const SizedBox(height: 12),
         FilledButton.icon(onPressed: _start, icon: const Icon(Icons.play_arrow), label: const Text('Los geht\'s')),
       ]),

@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../logic/house_rules.dart';
 import '../ui/suit_shapes.dart';
 
 const tableColors = <(String, Color)>[
@@ -23,6 +25,8 @@ class Settings extends ChangeNotifier {
   bool haptics = true;
   bool showOpponentTricks = true;
   bool seatColorsOn = true;
+  SkatRules rules = const SkatRules();
+  Map<String, SkatRules> presets = {}; // eigene Regelvorlagen
 
   Duration get botDelay => const [Duration(milliseconds: 350), Duration(milliseconds: 750), Duration(milliseconds: 1300)][botSpeed];
   Duration get trickDelay => const [Duration(milliseconds: 800), Duration(milliseconds: 1400), Duration(milliseconds: 2200)][botSpeed];
@@ -43,6 +47,13 @@ class Settings extends ChangeNotifier {
       haptics = p.getBool('s_haptic') ?? true;
       showOpponentTricks = p.getBool('s_tricks') ?? true;
       seatColorsOn = p.getBool('s_seatcol') ?? true;
+      rules = SkatRules.decode(p.getString('s_rules'));
+      final ps = p.getString('s_presets');
+      if (ps != null) {
+        presets = {
+          for (final e in (jsonDecode(ps) as Map).entries) e.key as String: SkatRules.fromJson((e.value as Map).cast<String, dynamic>())
+        };
+      }
     } catch (_) {}
     notifyListeners();
   }
@@ -62,6 +73,8 @@ class Settings extends ChangeNotifier {
       await p.setBool('s_haptic', haptics);
       await p.setBool('s_tricks', showOpponentTricks);
       await p.setBool('s_seatcol', seatColorsOn);
+      await p.setString('s_rules', rules.encode());
+      await p.setString('s_presets', jsonEncode({for (final e in presets.entries) e.key: e.value.toJson()}));
     } catch (_) {}
   }
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import '../logic/game.dart';
 import '../logic/view.dart';
@@ -64,6 +65,7 @@ class HostServer extends ChangeNotifier {
   RawDatagramSocket? _beacon;
   Timer? _beaconTimer;
   SkatGame? game;
+  final Map<String, int> _tokens = {}; // Token -> Sitz, zum Wiedereinstieg nach Verbindungsabbruch
   bool started = false;
   List<String> addresses = [];
   String? error;
@@ -130,6 +132,28 @@ class HostServer extends ChangeNotifier {
           clients.add(conn);
           joined = true;
           _broadcastLobby();
+        case 'rejoin':
+          final g = game;
+          final seat = _tokens[m['token']];
+          if (g == null || seat == null) {
+            conn.send({'t': 'norejoin'});
+            conn.close();
+            return;
+          }
+          // Eine noch offene, veraltete Verbindung desselben Sitzes ersetzen.
+          for (final c in List.of(clients)) {
+            if (c.seat == seat) {
+              clients.remove(c);
+              c.close();
+            }
+          }
+          conn.name = g.seats[seat].name;
+          conn.seat = seat;
+          clients.add(conn);
+          joined = true;
+          conn.send({'t': 'start', 'seat': seat, 'token': m['token']});
+          g.restoreHuman(seat); // löst auch das Senden der Ansicht aus
+          _broadcastViews();
         case 'act':
           final g = game;
           if (g != null && conn.seat != null) {
@@ -138,7 +162,7 @@ class HostServer extends ChangeNotifier {
       }
     }, () {
       if (!joined) return;
-      clients.remove(conn);
+      if (!clients.remove(conn)) return; // wurde ersetzt (Wiedereinstieg)
       final g = game;
       if (g != null && conn.seat != null) {
         g.replaceWithBot(conn.seat!);
@@ -158,24 +182,31 @@ class HostServer extends ChangeNotifier {
   }
 
   /// Startet das Spiel; fehlende Spieler werden mit Bots aufgefüllt (3 Sitze, bei 4 Menschen 4 Sitze).
-  HostController startGame({required Duration botDelay, required Duration trickDelay}) {
+  HostController startGame({required Duration botDelay, required Duration trickDelay, SkatRules rules = const SkatRules()}) {
     final humans = playerNames;
     final seats = <SeatInfo>[for (final n in humans) SeatInfo(n, false)];
     var b = 0;
     while (seats.length < 3) {
       seats.add(SeatInfo(_botNames[b++ % _botNames.length], true));
     }
-    final g = SkatGame(seats: seats, botDelay: botDelay, trickDelay: trickDelay);
+    final g = SkatGame(seats: seats, rules: rules, botDelay: botDelay, trickDelay: trickDelay);
     game = g;
     started = true;
     for (var i = 0; i < clients.length; i++) {
       clients[i].seat = i + 1;
-      clients[i].send({'t': 'start', 'seat': i + 1});
+      final token = _newToken();
+      _tokens[token] = i + 1;
+      clients[i].send({'t': 'start', 'seat': i + 1, 'token': token});
     }
     g.addListener(_broadcastViews);
     final hc = HostController(g, this);
     _broadcastViews();
     return hc;
+  }
+
+  static String _newToken() {
+    final r = Random.secure();
+    return List.generate(16, (_) => r.nextInt(16).toRadixString(16)).join();
   }
 
   void _broadcastViews() {
@@ -190,7 +221,7 @@ class HostServer extends ChangeNotifier {
     _beaconTimer?.cancel();
     _beacon?.close();
     _server?.close();
-    for (final c in clients) {
+    for (final c in List.of(clients)) {
       c.send({'t': 'bye'});
       c.close();
     }
@@ -205,7 +236,7 @@ class HostServer extends ChangeNotifier {
 }
 
 class HostController extends LocalController {
-  HostController(SkatGame game, this.server) : super(game, fixedSeat: 0);
+  HostController(SkatGame game, this.server) : super(game, fixedSeat: 0, statSeats: {0});
   final HostServer server;
   @override
   bool get isOnline => true;
@@ -281,28 +312,88 @@ class ClientController extends GameController {
   @override
   String? get status => _status;
 
-  Future<bool> connect(String ip, int port, String name) async {
+  String? _ip, _name, _token;
+  int? _port;
+  Timer? _retryTimer;
+  bool _closed = false, _trying = false, _bye = false;
+
+  Future<bool> connect(String ip, int port, String name) {
+    _ip = ip;
+    _port = port;
+    _name = name;
+    return _open(first: true);
+  }
+
+  Future<bool> _open({required bool first}) async {
     try {
-      final s = await Socket.connect(ip, port, timeout: const Duration(seconds: 6));
+      final s = await Socket.connect(_ip!, _port!, timeout: Duration(seconds: first ? 6 : 3));
+      if (_closed) {
+        s.destroy();
+        return false;
+      }
       s.setOption(SocketOption.tcpNoDelay, true);
       final c = PeerConn(s);
+      _conn?.close();
       _conn = c;
       c.listen(_onMsg, () {
-        if (!failed) {
-          _status = 'Verbindung zum Host getrennt.';
-          failed = true;
-          notifyListeners();
-        }
+        if (_conn == c) _lost();
       });
-      c.send({'t': 'join', 'name': name});
+      if (_token == null) {
+        c.send({'t': 'join', 'name': _name});
+      } else {
+        c.send({'t': 'rejoin', 'token': _token, 'name': _name});
+      }
       return true;
     } catch (e) {
-      _status = 'Verbindung fehlgeschlagen. Sind beide Handys im selben WLAN?';
-      failed = true;
-      notifyListeners();
+      if (first) {
+        _status = 'Verbindung fehlgeschlagen. Sind beide Handys im selben WLAN?';
+        failed = true;
+        notifyListeners();
+      }
       return false;
     }
   }
+
+  /// Verbindung weg: Nach Spielbeginn automatisch neu verbinden (der Host hält den Sitz frei).
+  void _lost() {
+    if (_closed || _bye || failed) return;
+    if (_token == null) {
+      _status = 'Verbindung zum Host getrennt.';
+      failed = true;
+      notifyListeners();
+      return;
+    }
+    if (_retryTimer != null) return;
+    _status = 'Verbindung verloren – verbinde neu …';
+    notifyListeners();
+    var tries = 0;
+    _retryTimer = Timer.periodic(const Duration(seconds: 2), (t) async {
+      if (_closed || failed) {
+        t.cancel();
+        _retryTimer = null;
+        return;
+      }
+      if (++tries > 90) {
+        t.cancel();
+        _retryTimer = null;
+        _status = 'Verbindung zum Host verloren.';
+        failed = true;
+        notifyListeners();
+        return;
+      }
+      if (_trying) return;
+      _trying = true;
+      final ok = await _open(first: false);
+      _trying = false;
+      if (ok) {
+        t.cancel();
+        _retryTimer = null;
+      }
+    });
+  }
+
+  /// Nur für Tests: simuliert einen Verbindungsabbruch.
+  void dropConnectionForTest() => _conn?.close();
 
   void _onMsg(Map<String, dynamic> m) {
     switch (m['t']) {
@@ -310,12 +401,18 @@ class ClientController extends GameController {
         lobbyPlayers = (m['players'] as List).cast<String>();
       case 'start':
         started = true;
+        _token = m['token'] as String? ?? _token;
       case 'view':
         _view = GameView.fromJson((m['v'] as Map).cast<String, dynamic>());
+        if (!failed) _status = null;
+      case 'norejoin':
+        _status = 'Der Host kennt diese Sitzung nicht mehr.';
+        failed = true;
       case 'full':
         _status = 'Der Tisch ist voll oder das Spiel läuft schon.';
         failed = true;
       case 'bye':
+        _bye = true;
         _status = 'Der Host hat den Tisch geschlossen.';
         failed = true;
     }
@@ -327,6 +424,8 @@ class ClientController extends GameController {
 
   @override
   void dispose() {
+    _closed = true;
+    _retryTimer?.cancel();
     _conn?.close();
     super.dispose();
   }

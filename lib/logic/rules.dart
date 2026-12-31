@@ -1,6 +1,6 @@
 import 'cards.dart';
 
-enum GameKind { suit, grand, nullGame }
+enum GameKind { suit, grand, nullGame, ramsch }
 
 class GameType {
   final GameKind kind;
@@ -15,16 +15,24 @@ class GameType {
       : kind = GameKind.nullGame,
         trump = null;
 
+  /// Ramsch: Buben sind Trumpf wie beim Grand, aber jeder spielt für sich.
+  const GameType.ramsch()
+      : kind = GameKind.ramsch,
+        trump = null;
+
   bool get isNull => kind == GameKind.nullGame;
+  bool get isRamsch => kind == GameKind.ramsch;
   int get baseValue => switch (kind) {
         GameKind.suit => trump!.baseValue,
         GameKind.grand => 24,
         GameKind.nullGame => 23,
+        GameKind.ramsch => 0,
       };
   String get label => switch (kind) {
         GameKind.suit => trump!.label,
         GameKind.grand => 'Grand',
         GameKind.nullGame => 'Null',
+        GameKind.ramsch => 'Ramsch',
       };
 
   @override

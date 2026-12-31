@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../logic/bot.dart' show estimateValue;
 import '../logic/cards.dart';
+import '../logic/house_rules.dart';
 import '../logic/models.dart';
 import '../logic/rules.dart';
 import '../logic/view.dart';
 import '../net/controller.dart';
 import '../state/settings.dart';
 import 'card_widget.dart';
+import 'export_dialog.dart';
 import 'rules_screen.dart';
 import 'seat_colors.dart';
 import 'settings_screen.dart';
@@ -24,6 +26,7 @@ class _GameScreenState extends State<GameScreen> {
   GameController get c => widget.controller;
   final Set<SkatCard> _sel = {};
   GameType? _picked;
+  Ansage _an = Ansage.keine;
   bool _handMode = false;
   SkatCard? _armed;
   int _lastRound = -1;
@@ -37,6 +40,7 @@ class _GameScreenState extends State<GameScreen> {
   void _resetPick() {
     _sel.clear();
     _picked = null;
+    _an = Ansage.keine;
     _handMode = false;
     _armed = null;
   }
@@ -52,7 +56,7 @@ class _GameScreenState extends State<GameScreen> {
           context: context,
           builder: (ctx) => AlertDialog(
             title: const Text('Spiel verlassen?'),
-            content: Text(c.isOnline ? 'Der Tisch wird für alle geschlossen bzw. du verlässt ihn.' : 'Der aktuelle Stand geht verloren.'),
+            content: Text(c.isOnline ? 'Der Tisch wird für alle geschlossen bzw. du verlässt ihn.' : 'Der Stand wird gespeichert. Du kannst ihn im Hauptmenü mit „Spiel fortsetzen“ weiterspielen.'),
             actions: [
               TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Weiterspielen')),
               FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Verlassen')),
@@ -106,9 +110,10 @@ class _GameScreenState extends State<GameScreen> {
         backgroundColor: Colors.black.withValues(alpha: 0.35),
         foregroundColor: Colors.white,
         actions: [
+          if (c.canUndo) IconButton(icon: const Icon(Icons.undo), tooltip: 'Zug zurücknehmen', onPressed: c.undo),
           if (v != null && v.lastTrick.isNotEmpty)
             IconButton(icon: const Icon(Icons.history), tooltip: 'Letzter Stich', onPressed: () => _showLastTrick(v)),
-          if (v != null) IconButton(icon: const Icon(Icons.leaderboard), tooltip: 'Spielstand', onPressed: () => _showTotals(v)),
+          if (v != null) IconButton(icon: const Icon(Icons.leaderboard), tooltip: 'Spielstand und Verlauf', onPressed: () => _showTotals(v)),
           PopupMenuButton<String>(
             onSelected: (x) {
               if (x == 'rules') Navigator.push(context, MaterialPageRoute(builder: (_) => const RulesScreen()));
@@ -159,8 +164,58 @@ class _GameScreenState extends State<GameScreen> {
             ),
         ]),
         actions: [
+          if (v.history.isNotEmpty)
+            TextButton(
+              onPressed: () {
+                Navigator.pop(context);
+                _showHistory(v);
+              },
+              child: const Text('Verlauf'),
+            ),
           if (c.canResetTotals) TextButton(onPressed: () { c.resetTotals(); Navigator.pop(context); }, child: const Text('Zurücksetzen')),
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Schließen')),
+        ],
+      ),
+    );
+  }
+
+  void _showHistory(GameView v) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Verlauf'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView(shrinkWrap: true, children: [
+            Row(children: [
+              const SizedBox(width: 28),
+              for (var i = 0; i < v.n; i++)
+                Expanded(child: Text(v.names[i], textAlign: TextAlign.center, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold))),
+            ]),
+            for (final h in v.history.reversed)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(h.desc, style: const TextStyle(fontSize: 12)),
+                subtitle: Row(children: [
+                  SizedBox(width: 28, child: Text('${h.round}.', style: const TextStyle(fontSize: 11))),
+                  for (final d in h.deltas)
+                    Expanded(child: Text(d == 0 ? '·' : '$d', textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: d < 0 ? Colors.red : null))),
+                ]),
+              ),
+          ]),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => showExportDialog(
+              ctx,
+              title: 'Skat – Spielverlauf',
+              names: v.names,
+              rows: [for (final h in v.history) (h.desc, h.deltas)],
+            ),
+            child: const Text('Exportieren'),
+          ),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Schließen')),
         ],
       ),
     );
@@ -224,10 +279,15 @@ class _GameScreenState extends State<GameScreen> {
                 ]),
                 const SizedBox(height: 4),
                 SizedBox(
-                  height: 34,
+                  height: v.openHand.isNotEmpty && seat == v.declarer ? 52 : 34,
                   child: sitsOut
                       ? const Center(child: Text('—', style: TextStyle(color: Colors.white54)))
-                      : Stack(children: [
+                      : v.openHand.isNotEmpty && seat == v.declarer
+                          ? Stack(children: [
+                              for (var i = 0; i < v.openHand.length; i++)
+                                Positioned(left: i * 13.0, child: CardView(card: v.openHand[i], width: 32, style: s.cardStyle)),
+                            ])
+                          : Stack(children: [
                           for (var i = 0; i < v.handSizes[seat]; i++)
                             Positioned(left: i * 6.0, child: CardView(width: 22, style: s.cardStyle)),
                         ]),
@@ -291,10 +351,12 @@ class _GameScreenState extends State<GameScreen> {
               top: 8,
               left: 0,
               right: 0,
-              child: Center(child: _chip('${v.names[v.declarer!]} spielt ${suitGameLabel(v.game!, s.cardStyle)}${v.isHand ? ' Hand' : ''}')),
+              child: Center(child: _chip(_gameChip(v, s))),
             ),
+          if (v.bock && v.phase != Phase.roundOver)
+            Positioned(top: 8, right: 10, child: _chip('Bock ×2 · noch ${v.bockLeft}', small: true)),
           if (s.showAugen && v.game != null && v.phase != Phase.roundOver)
-            Positioned(left: 10, bottom: 8, child: _chip('Augen: ${v.myAugen}', small: true)),
+            Positioned(left: 10, bottom: 8, child: _chip(v.isRamsch ? 'Deine Augen: ${v.myAugen}' : 'Augen: ${v.myAugen}', small: true)),
           if (s.seatColorsOn) Positioned(right: 10, bottom: 8, child: SeatTag('${v.names[v.mySeat]} (du)', v.mySeat, small: true)),
           if (v.phase == Phase.bidding)
             Center(child: _chip(v.bid == 0 ? 'Reizen' : 'Gebot: ${v.bid}')),
@@ -303,6 +365,15 @@ class _GameScreenState extends State<GameScreen> {
       ),
     );
   }
+
+  String _gameChip(GameView v, Settings s) {
+    if (v.isRamsch) return 'Ramsch – jeder gegen jeden';
+    final k = v.kontra > 0 ? ' · ${kontraName(v.kontra)} ×${1 << v.kontra}' : '';
+    final a = v.ansage > 0 ? ' · ${_ansageLabel(v.ansage)}' : '';
+    return '${v.names[v.declarer!]} spielt ${suitGameLabel(v.game!, s.cardStyle)}${v.isHand ? ' Hand' : ''}$a$k';
+  }
+
+  String _ansageLabel(int a) => const ['', 'Schneider angesagt', 'Schwarz angesagt', 'Ouvert'][a];
 
   String suitGameLabel(GameType g, CardStyle st) => g.kind == GameKind.suit ? suitName(g.trump!, st) : g.label;
 
@@ -314,6 +385,7 @@ class _GameScreenState extends State<GameScreen> {
 
   Widget _resultCard(GameView v, Settings s) {
     final r = v.result!;
+    if (r.isRamsch) return _ramschResultCard(v, r, s);
     return Card(
       margin: const EdgeInsets.all(14),
       elevation: 6,
@@ -326,7 +398,14 @@ class _GameScreenState extends State<GameScreen> {
           Text('${suitGameLabel(r.game, s.cardStyle)}${r.hand ? ' Hand' : ''}'
               '${r.game.isNull ? '' : ' · ${r.declarerPoints} Augen'}'
               '${r.schneider ? ' · Schneider' : ''}${r.schwarz ? ' · Schwarz' : ''}'),
+          if (r.kontra > 0 || r.bock || r.ansage > 0)
+            Text([
+              if (r.ansage > 0) _ansageLabel(r.ansage),
+              if (r.kontra > 0) '${kontraName(r.kontra)} ×${1 << r.kontra}',
+              if (r.bock) 'Bockrunde ×2',
+            ].join(' · '), style: const TextStyle(color: Colors.deepOrange, fontWeight: FontWeight.w600)),
           Text('Spielwert ${r.gameValue} → ${r.score > 0 ? '+' : ''}${r.score}', style: const TextStyle(fontWeight: FontWeight.w600)),
+          if (r.newBock > 0) Text('Neue Bockrunde: ${r.newBock} Spiele zählen doppelt', style: const TextStyle(color: Colors.deepOrange, fontSize: 12)),
           if (v.revealedSkat.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(v.isHand ? 'Skat:' : 'Gedrückt:', style: const TextStyle(fontSize: 12)),
@@ -335,6 +414,48 @@ class _GameScreenState extends State<GameScreen> {
               for (final k in v.revealedSkat) Padding(padding: const EdgeInsets.symmetric(horizontal: 2), child: CardView(card: k, width: 34, style: s.cardStyle)),
             ]),
           ],
+        ]),
+      ),
+    );
+  }
+
+  Widget _ramschResultCard(GameView v, RoundResult r, Settings s) {
+    final seats = r.ramschAugen!.keys.toList();
+    return Card(
+      margin: const EdgeInsets.all(14),
+      elevation: 6,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(r.durchmarsch != null ? 'Durchmarsch!' : 'Ramsch', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+          if (r.jungfrau) const Text('Jungfrau: Verlust doppelt', style: TextStyle(fontSize: 12)),
+          if (r.bock) const Text('Bockrunde ×2', style: TextStyle(color: Colors.deepOrange, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6),
+          for (final seat in seats)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 1),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                SizedBox(width: 90, child: Text(v.names[seat], overflow: TextOverflow.ellipsis)),
+                SizedBox(width: 70, child: Text('${r.ramschAugen![seat]} Augen', style: const TextStyle(fontSize: 12))),
+                SizedBox(
+                  width: 50,
+                  child: Text(
+                    '${r.ramschDeltas![seat]! > 0 ? '+' : ''}${r.ramschDeltas![seat]}',
+                    textAlign: TextAlign.right,
+                    style: TextStyle(fontWeight: FontWeight.bold, color: r.ramschDeltas![seat]! < 0 ? Colors.red : null),
+                  ),
+                ),
+              ]),
+            ),
+          if (v.revealedSkat.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            const Text('Skat (zählt für den letzten Stich):', style: TextStyle(fontSize: 12)),
+            const SizedBox(height: 4),
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              for (final k in v.revealedSkat) Padding(padding: const EdgeInsets.symmetric(horizontal: 2), child: CardView(card: k, width: 34, style: s.cardStyle)),
+            ]),
+          ],
+          if (r.newBock > 0) Padding(padding: const EdgeInsets.only(top: 6), child: Text('Neue Bockrunde: ${r.newBock} Spiele zählen doppelt', style: const TextStyle(color: Colors.deepOrange, fontSize: 12))),
         ]),
       ),
     );
@@ -369,7 +490,11 @@ class _GameScreenState extends State<GameScreen> {
             : [_btn('Halten (${v.bid})', c.bidHold), _btn('Passen', c.bidPass, primary: false)]);
       case Phase.decide18:
         if (!mine) return _row([_waiting(v)]);
-        return _row([_btn('Spielen (18)', () => c.decide18(true)), _btn('Einwerfen', () => c.decide18(false), primary: false)]);
+        return _row([_btn('Spielen (18)', () => c.decide18(true)), _btn(v.ramschOn ? 'Ramsch' : 'Einwerfen', () => c.decide18(false), primary: false)]);
+      case Phase.kontra:
+        if (!mine) return _row([_waiting(v)]);
+        final up = kontraName(v.kontra + 1);
+        return _row([_btn('$up (×${1 << (v.kontra + 1)})', c.kontra), _btn(v.kontra == 0 ? 'Weiter' : 'Nein', c.kontraPass, primary: false)]);
       case Phase.handDecision:
         if (!mine) return _row([_waiting(v)]);
         if (_handMode) return _picker(v, handMode: true);
@@ -405,6 +530,13 @@ class _GameScreenState extends State<GameScreen> {
     ];
     final ready = _picked != null && (handMode || _sel.length == 2);
     final cards = v.myHand;
+    // Mögliche Ansagen: Schneider/Schwarz nur bei Hand (nicht Null), Ouvert bei Hand oder Null.
+    final avail = <Ansage>[
+      Ansage.keine,
+      if (handMode && _picked != null && !_picked!.isNull) ...[Ansage.schneider, Ansage.schwarz],
+      if (_picked != null && (handMode || _picked!.isNull)) Ansage.ouvert,
+    ];
+    if (!avail.contains(_an)) _an = Ansage.keine;
     return Container(
       color: Colors.black.withValues(alpha: 0.3),
       padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
@@ -418,11 +550,20 @@ class _GameScreenState extends State<GameScreen> {
               onSelected: (_) => setState(() => _picked = t),
             ),
         ]),
+        if (avail.length > 1)
+          Wrap(spacing: 6, alignment: WrapAlignment.center, children: [
+            for (final a in avail)
+              ChoiceChip(
+                label: Text(const ['Ohne Ansage', 'Schneider ansagen', 'Schwarz ansagen', 'Ouvert'][a.index]),
+                selected: _an == a,
+                onSelected: (_) => setState(() => _an = a),
+              ),
+          ]),
         if (_picked != null)
           Padding(
             padding: const EdgeInsets.only(top: 2),
             child: Text(
-              'Spielwert ca. ${estimateValue(cards, _picked!, hand: handMode)}  ·  Gebot ${v.bid}',
+              'Spielwert ca. ${estimateValue(cards, _picked!, hand: handMode, ansage: _an)}  ·  Gebot ${v.bid}',
               style: const TextStyle(color: Colors.white70, fontSize: 12),
             ),
           ),
@@ -433,13 +574,14 @@ class _GameScreenState extends State<GameScreen> {
             onPressed: ready
                 ? () {
                     final t = _picked!;
+                    final an = _an;
                     if (handMode) {
                       _resetPick();
-                      c.playHand(t);
+                      c.playHand(t, ansage: an);
                     } else {
                       final two = _sel.toList();
                       _resetPick();
-                      c.discard(two, t);
+                      c.discard(two, t, ansage: an);
                     }
                   }
                 : null,

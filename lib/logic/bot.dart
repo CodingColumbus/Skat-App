@@ -1,4 +1,5 @@
 import 'cards.dart';
+import 'models.dart' show Ansage;
 import 'rules.dart';
 import 'scoring.dart';
 
@@ -95,25 +96,40 @@ SkatCard botPlay({
   required int seat,
   required int declarer,
   required GameType game,
+  List<SkatCard> played = const [],
 }) {
   final legal = legalMoves(hand, trick, game);
   if (legal.length == 1) return legal.first;
+  if (game.isRamsch) return _ramschPlay(legal, trick, game);
   final amDeclarer = seat == declarer;
 
   if (game.isNull) return _nullPlay(legal, trick, game, amDeclarer);
 
   int cost(SkatCard c) => (isTrump(c, game) ? 100 : 0) + c.points + c.rank.order;
 
+  // Kartenzählen: Was kann noch bei den anderen liegen?
+  final seen = {...hand, ...played, ...trick};
+  final remaining = [for (final c in fullDeck()) if (!seen.contains(c)) c];
+  final trumpsLeft = remaining.where((c) => isTrump(c, game)).length;
+
+  /// Kann keine unbekannte Karte [c] stechen (wenn [c] angespielt wird)?
+  bool isMaster(SkatCard c) {
+    final mine = cardStrength(c, game, c);
+    return !remaining.any((r) => cardStrength(r, game, c) > mine);
+  }
+
   if (trick.isEmpty) {
-    // Ausspielen
     final trumps = legal.where((c) => isTrump(c, game)).toList()
       ..sort((a, b) => cardStrength(b, game, b) - cardStrength(a, game, a));
+    final sideMasters = legal.where((c) => !isTrump(c, game) && isMaster(c)).toList()
+      ..sort((a, b) => b.points - a.points);
     if (amDeclarer) {
-      if (trumps.length >= 3) return trumps.first;
-      final aces = legal.where((c) => c.rank == Rank.ass && !isTrump(c, game)).toList();
-      if (aces.isNotEmpty) return aces.first;
-      if (trumps.isNotEmpty) return trumps.first;
+      // Erst Trümpfe ziehen, solange die Gegner noch welche haben und ich viele habe.
+      if (trumpsLeft > 0 && trumps.length >= 3) return trumps.first;
+      if (sideMasters.isNotEmpty) return sideMasters.first;
+      if (trumps.isNotEmpty && trumpsLeft > 0) return trumps.first;
     } else {
+      if (sideMasters.isNotEmpty) return sideMasters.first;
       final aces = legal.where((c) => c.rank == Rank.ass && !isTrump(c, game)).toList();
       if (aces.isNotEmpty) return aces.first;
     }
@@ -132,8 +148,9 @@ SkatCard botPlay({
   final partnerWinning = !amDeclarer && winnerSeat != declarer;
 
   if (partnerWinning) {
-    // Schmieren, wenn der Stich sicher ist (ich bin letzter) – sonst niedrig.
-    if (last) {
+    // Schmieren, wenn der Stich sicher ist: ich bin letzter oder die Karte kann nicht mehr gestochen werden.
+    final safe = last || !remaining.any((r) => cardStrength(r, game, lead) > cardStrength(winning, game, lead));
+    if (safe) {
       final s = List.of(legal)..sort((a, b) => b.points - a.points);
       return s.first;
     }
@@ -141,7 +158,13 @@ SkatCard botPlay({
     return s.first;
   }
   if (winners.isNotEmpty) {
-    // Billigsten gewinnenden Stich nehmen; Punktelastige bevorzugen wenn viel im Stich liegt.
+    // Billigsten gewinnenden Stich nehmen. Lohnt sich der Stich kaum (keine Augen)
+    // und ich bin nicht letzter, lieber billig zugeben, außer ich bin Alleinspieler.
+    final trickPoints = trick.fold<int>(0, (a, c) => a + c.points);
+    if (!amDeclarer && !last && trickPoints == 0 && winners.first.points >= 10) {
+      final s = List.of(legal)..sort((a, b) => cost(a) - cost(b));
+      return s.first;
+    }
     return winners.first;
   }
   final s = List.of(legal)..sort((a, b) => cost(a) - cost(b));
@@ -164,8 +187,66 @@ SkatCard _nullPlay(List<SkatCard> legal, List<SkatCard> trick, GameType g, bool 
 }
 
 /// Wie viel Spielwert hat das ausgewählte Spiel mit diesen Karten (für Anzeige).
-int estimateValue(List<SkatCard> cards, GameType g, {bool hand = false}) {
-  if (g.isNull) return gameValue(ScoreInput(game: g, hand: hand, won: true));
+int estimateValue(List<SkatCard> cards, GameType g, {bool hand = false, Ansage ansage = Ansage.keine}) {
+  final ouvert = ansage == Ansage.ouvert;
+  if (g.isNull) return gameValue(ScoreInput(game: g, hand: hand, ouvert: ouvert, won: true));
   final (_, n) = spitzen(cards, g);
-  return gameValue(ScoreInput(game: g, spitzen: n, hand: hand, won: true));
+  return gameValue(ScoreInput(
+    game: g,
+    spitzen: n,
+    hand: hand,
+    ouvert: ouvert,
+    schneiderAnsage: ansage != Ansage.keine,
+    schwarzAnsage: ansage == Ansage.schwarz || ouvert,
+    won: true,
+  ));
+}
+
+/// Ramsch: Stiche (und Augen) vermeiden. Beim Ausspielen eine niedrige Karte,
+/// beim Zugeben möglichst unter dem aktuellen Stich bleiben und dabei Augen loswerden.
+SkatCard _ramschPlay(List<SkatCard> legal, List<SkatCard> trick, GameType g) {
+  // Je höher der Wert, desto gefährlicher (Trumpf, hoher Rang, Augen).
+  int danger(SkatCard c) => (isTrump(c, g) ? 100 : 0) + c.rank.order * 2 + c.points;
+
+  if (trick.isEmpty) {
+    final s = List.of(legal)..sort((a, b) => danger(a) - danger(b));
+    return s.first;
+  }
+  final lead = trick.first;
+  final winning = trick[trickWinnerIndex(trick, g)];
+  final best = cardStrength(winning, g, lead);
+  final under = legal.where((c) => cardStrength(c, g, lead) < best).toList();
+  if (under.isNotEmpty) {
+    // Sicher drunter: die Karte mit den meisten Augen loswerden.
+    under.sort((a, b) => b.points != a.points ? b.points - a.points : danger(b) - danger(a));
+    return under.first;
+  }
+  // Muss stechen: mit der billigsten Karte.
+  final s = List.of(legal)..sort((a, b) => danger(a) - danger(b));
+  return s.first;
+}
+
+/// Soll der Bot in der Kontra-Kette erhöhen? [level] ist die aktuelle Stufe.
+/// Gegenspieler sagen nur Kontra (Stufe 0 -> 1), der Alleinspieler antwortet nur mit Re (1 -> 2).
+bool botKontra({
+  required List<SkatCard> hand,
+  required GameType game,
+  required bool asDeclarer,
+  required int level,
+}) {
+  if (game.isNull || game.isRamsch) return false;
+  final j = _jacks(hand);
+  if (asDeclarer) {
+    return level == 1 && j >= 3 && _trumpCount(hand, game) >= 6;
+  }
+  return level == 0 && (j >= 3 || (j >= 2 && _aces(hand) >= 3));
+}
+
+/// Ansage bei einem Handspiel: nur bei sehr starken Händen Schneider ansagen.
+Ansage botAnsage(List<SkatCard> hand, GameType g) {
+  if (g.isNull || g.isRamsch) return Ansage.keine;
+  final j = _jacks(hand);
+  final t = _trumpCount(hand, g);
+  if (j >= 3 && t >= 7 && _aces(hand) >= 2) return Ansage.schneider;
+  return Ansage.keine;
 }

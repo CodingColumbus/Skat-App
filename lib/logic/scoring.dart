@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'rules.dart';
 
 class ScoreInput {
@@ -12,6 +13,12 @@ class ScoreInput {
   final bool schwarz; // erreicht
   final bool won;
   final int bid;
+
+  /// Stufe der Kontra-Kette: 0 keine, 1 Kontra, 2 Re, 3 Supra, 4 Hirsch.
+  final int kontra;
+
+  /// Bockrunde: alles zählt doppelt.
+  final bool bock;
   const ScoreInput({
     required this.game,
     this.mit = true,
@@ -24,7 +31,12 @@ class ScoreInput {
     this.schwarz = false,
     required this.won,
     this.bid = 0,
+    this.kontra = 0,
+    this.bock = false,
   });
+
+  /// Faktor aus Kontra-Kette und Bockrunde.
+  int get multiplier => (1 << kontra) * (bock ? 2 : 1);
 }
 
 /// Spielwert nach der Skatordnung.
@@ -45,15 +57,71 @@ int gameValue(ScoreInput i) {
 }
 
 /// Punkte für den Alleinspieler (negativ bei Verlust, doppelt).
+/// Kontra/Re/Bock multiplizieren das Ergebnis, bei Gewinn wie bei Verlust.
 int scoreFor(ScoreInput i) {
   var v = gameValue(i);
+  int result;
   if (i.bid > 0 && v < i.bid && i.won) {
     // Überreizt: Spiel verloren, Wert = kleinstes Vielfaches des Grundwerts >= Gebot.
     final b = i.game.baseValue;
     v = ((i.bid + b - 1) ~/ b) * b;
-    return -2 * v;
+    result = -2 * v;
+  } else {
+    result = i.won ? v : -2 * v;
   }
-  return i.won ? v : -2 * v;
+  return result * i.multiplier;
+}
+
+/// Ergebnis einer Ramsch-Runde.
+class RamschOutcome {
+  /// Punkte je Sitz (nur beteiligte Sitze).
+  final Map<int, int> deltas;
+  final List<int> losers;
+  final int? durchmarsch;
+  final bool jungfrau;
+  const RamschOutcome(this.deltas, this.losers, this.durchmarsch, this.jungfrau);
+}
+
+/// Ramsch-Wertung.
+/// Fest ([fixed]): Wer die meisten Augen hat, bekommt −[penalty] (bei Gleichstand alle Betroffenen).
+/// Sonst: Er bekommt seine Augen als Minuspunkte. Eine Jungfrau (Spieler ohne Stich)
+/// verdoppelt den Verlust, wenn [jungfrauDouble] gilt. Ein Durchmarsch bringt +[penalty]
+/// (fest) bzw. +120 (Augen). Bockrunde verdoppelt alles.
+/// [augen]: Sitz -> Augen (inklusive Skat).
+RamschOutcome ramschScore({
+  required Map<int, int> augen,
+  int? durchmarsch,
+  bool jungfrau = false,
+  bool bock = false,
+  bool fixed = false,
+  int penalty = 23,
+  bool jungfrauDouble = true,
+}) {
+  final m = bock ? 2 : 1;
+  final d = {for (final s in augen.keys) s: 0};
+  if (durchmarsch != null) {
+    d[durchmarsch] = (fixed ? penalty : 120) * m;
+    return RamschOutcome(d, const [], durchmarsch, false);
+  }
+  final worst = augen.values.reduce(math.max);
+  final losers = [for (final e in augen.entries) if (e.value == worst) e.key];
+  final dbl = jungfrau && jungfrauDouble;
+  for (final l in losers) {
+    d[l] = -(fixed ? penalty : worst) * (dbl ? 2 : 1) * m;
+  }
+  return RamschOutcome(d, losers, null, dbl);
+}
+
+/// Seeger-Fabian: Gewinner 50 + Spielwert, Verlierer −(50 + doppelter Spielwert),
+/// die Gegenspieler bekommen bei Verlust je 40.
+Map<int, int> seegerDeltas({required int declarer, required int score, required List<int> opponents}) {
+  final d = {declarer: score > 0 ? 50 + score : -50 + score};
+  if (score <= 0) {
+    for (final o in opponents) {
+      d[o] = 40;
+    }
+  }
+  return d;
 }
 
 /// Gültige Reizwerte aufsteigend.

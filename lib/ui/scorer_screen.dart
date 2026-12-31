@@ -2,9 +2,11 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../logic/cards.dart';
+import '../logic/house_rules.dart';
 import '../logic/rules.dart';
 import '../logic/scoring.dart';
 import '../state/settings.dart';
+import 'export_dialog.dart';
 import 'suit_shapes.dart';
 
 class ScoreEntry {
@@ -80,10 +82,18 @@ class _ScorerScreenState extends State<ScorerScreen> {
                 _commit(() => entries.clear());
               } else if (v == 'seeger') {
                 _commit(() => seeger = !seeger);
+              } else if (v == 'export') {
+                showExportDialog(
+                  context,
+                  title: 'Skat – Punkteliste',
+                  names: names,
+                  rows: [for (final e in entries) (e.desc, e.deltas)],
+                );
               }
             },
             itemBuilder: (_) => [
               CheckedPopupMenuItem(value: 'seeger', checked: seeger, child: const Text('Seeger-Fabian-Wertung')),
+              const PopupMenuItem(value: 'export', child: Text('Liste exportieren')),
               const PopupMenuItem(value: 'reset', child: Text('Liste leeren')),
             ],
           ),
@@ -217,7 +227,7 @@ class _EntrySheet extends StatefulWidget {
 
 class _EntrySheetState extends State<_EntrySheet> {
   bool manual = false;
-  int declarer = 0;
+  late int declarer = sitsOut == 0 ? 1 : 0;
   late int sitsOut = widget.names.length == 4 ? widget.round % 4 : -1;
   GameType game = const GameType.suit(Suit.kreuz);
   bool mit = true;
@@ -226,6 +236,12 @@ class _EntrySheetState extends State<_EntrySheet> {
   bool schneider = false, schwarz = false;
   bool schneiderAn = false, schwarzAn = false;
   bool won = true;
+  int kontra = 0; // 0 keine, 1 Kontra, 2 Re, 3 Supra, 4 Hirsch
+  bool bock = false;
+  // Ramsch
+  bool jungfrau = false;
+  int? durchmarsch;
+  late final List<TextEditingController> augenCtrls = [for (final _ in widget.names) TextEditingController(text: '0')];
   final bid = TextEditingController();
   late final List<TextEditingController> manualCtrls = [for (final _ in widget.names) TextEditingController(text: '0')];
 
@@ -241,6 +257,8 @@ class _EntrySheetState extends State<_EntrySheet> {
         schwarzAnsage: schwarzAn,
         won: won,
         bid: int.tryParse(bid.text) ?? 0,
+        kontra: kontra,
+        bock: bock,
       );
 
   List<int> deltas() {
@@ -252,7 +270,23 @@ class _EntrySheetState extends State<_EntrySheet> {
       }
       return d;
     }
-    final v = gameValue(input);
+    if (game.isRamsch) {
+      final rr = SettingsScope.of(context).rules;
+      final out = ramschScore(
+        augen: _augen(),
+        durchmarsch: durchmarsch,
+        jungfrau: jungfrau,
+        bock: bock,
+        fixed: rr.ramschFixed,
+        penalty: rr.ramschPenalty,
+        jungfrauDouble: rr.ramschJungfrau,
+      );
+      for (final e in out.deltas.entries) {
+        d[e.key] = e.value;
+      }
+      return d;
+    }
+    final v = gameValue(input) * input.multiplier;
     if (widget.seeger) {
       final base = scoreFor(input);
       d[declarer] = won && base > 0 ? 50 + v : -(50 + (base < 0 ? -base : 2 * v));
@@ -267,8 +301,26 @@ class _EntrySheetState extends State<_EntrySheet> {
     return d;
   }
 
+  Map<int, int> _augen() => {
+        for (var i = 0; i < widget.names.length; i++)
+          if (i != sitsOut) i: int.tryParse(augenCtrls[i].text.trim()) ?? 0,
+      };
+
   String describe() {
     if (manual) return 'Manuell';
+    if (game.isRamsch) {
+      final b = StringBuffer('Ramsch');
+      if (durchmarsch != null) {
+        b.write(': Durchmarsch ${widget.names[durchmarsch!]}');
+      } else {
+        final a = _augen();
+        final worst = a.values.fold(0, (x, y) => x > y ? x : y);
+        b.write(': ${[for (final e in a.entries) if (e.value == worst) widget.names[e.key]].join(' + ')} $worst Augen');
+        if (jungfrau) b.write(' (Jungfrau)');
+      }
+      if (bock) b.write(' · Bock');
+      return b.toString();
+    }
     final b = StringBuffer(widget.names[declarer]);
     b.write(': ${game.label}');
     if (!game.isNull) b.write(mit ? ' mit $spitzen' : ' ohne $spitzen');
@@ -284,6 +336,8 @@ class _EntrySheetState extends State<_EntrySheet> {
     } else if (schwarz) {
       b.write(' Schwarz');
     }
+    if (kontra > 0) b.write(' · ${kontraName(kontra)}');
+    if (bock) b.write(' · Bock');
     b.write(won ? ' (gewonnen)' : ' (verloren)');
     return b.toString();
   }
@@ -296,6 +350,7 @@ class _EntrySheetState extends State<_EntrySheet> {
       for (final s in Suit.values.reversed) GameType.suit(s),
       const GameType.grand(),
       const GameType.nullGame(),
+      const GameType.ramsch(),
     ];
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
@@ -325,6 +380,59 @@ class _EntrySheetState extends State<_EntrySheet> {
                 ),
               ),
           ] else ...[
+            if (game.isRamsch) ...[
+              const Text('Spiel', style: TextStyle(fontWeight: FontWeight.bold)),
+              Wrap(spacing: 8, children: [
+                for (final t in games)
+                  ChoiceChip(
+                    avatar: t.kind == GameKind.suit ? SuitIcon(t.trump!, SettingsScope.of(context).cardStyle) : null,
+                    label: Text(t.kind == GameKind.suit ? suitName(t.trump!, SettingsScope.of(context).cardStyle) : t.label),
+                    selected: game == t,
+                    onSelected: (_) => setState(() => game = t),
+                  ),
+              ]),
+              if (names.length == 4) ...[
+                const SizedBox(height: 8),
+                const Text('Geber (setzt aus)', style: TextStyle(fontWeight: FontWeight.bold)),
+                Wrap(spacing: 8, children: [
+                  for (var i = 0; i < 4; i++)
+                    ChoiceChip(
+                      label: Text(names[i]),
+                      selected: sitsOut == i,
+                      onSelected: (_) => setState(() {
+                        sitsOut = i;
+                        if (durchmarsch == i) durchmarsch = null;
+                      }),
+                    ),
+                ]),
+              ],
+              const SizedBox(height: 12),
+              const Text('Augen (inkl. Skat beim letzten Stich)', style: TextStyle(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 6),
+              for (var i = 0; i < names.length; i++)
+                if (i != sitsOut)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: TextField(
+                      controller: augenCtrls[i],
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(labelText: 'Augen ${names[i]}', border: const OutlineInputBorder()),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ),
+              const Text('Durchmarsch (alle Stiche)', style: TextStyle(fontWeight: FontWeight.bold)),
+              Wrap(spacing: 8, children: [
+                ChoiceChip(label: const Text('Keiner'), selected: durchmarsch == null, onSelected: (_) => setState(() => durchmarsch = null)),
+                for (var i = 0; i < names.length; i++)
+                  if (i != sitsOut)
+                    ChoiceChip(label: Text(names[i]), selected: durchmarsch == i, onSelected: (_) => setState(() => durchmarsch = i)),
+              ]),
+              const SizedBox(height: 8),
+              Wrap(spacing: 8, children: [
+                FilterChip(label: const Text('Jungfrau (ein Spieler ohne Stich)'), selected: jungfrau, onSelected: (v) => setState(() => jungfrau = v)),
+                FilterChip(label: const Text('Bockrunde'), selected: bock, onSelected: (v) => setState(() => bock = v)),
+              ]),
+            ] else ...[
             const Text('Alleinspieler', style: TextStyle(fontWeight: FontWeight.bold)),
             Wrap(spacing: 8, children: [
               for (var i = 0; i < names.length; i++)
@@ -393,12 +501,24 @@ class _EntrySheetState extends State<_EntrySheet> {
               onSelectionChanged: (s) => setState(() => won = s.first),
             ),
             const SizedBox(height: 12),
+            const Text('Kontra', style: TextStyle(fontWeight: FontWeight.bold)),
+            Wrap(spacing: 8, children: [
+              for (var k = 0; k <= 4; k++)
+                ChoiceChip(
+                  label: Text(k == 0 ? 'Keins' : '${kontraName(k)} ×${1 << k}'),
+                  selected: kontra == k,
+                  onSelected: (_) => setState(() => kontra = k),
+                ),
+              FilterChip(label: const Text('Bockrunde ×2'), selected: bock, onSelected: (v) => setState(() => bock = v)),
+            ]),
+            const SizedBox(height: 12),
             TextField(
               controller: bid,
               keyboardType: TextInputType.number,
               decoration: const InputDecoration(labelText: 'Gereizter Wert (optional, für Überreizen)', border: OutlineInputBorder()),
               onChanged: (_) => setState(() {}),
             ),
+            ],
           ],
           const SizedBox(height: 16),
           Card(
