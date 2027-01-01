@@ -19,6 +19,12 @@ class ScoreInput {
 
   /// Bockrunde: alles zählt doppelt.
   final bool bock;
+
+  /// Faktor bei Verlust (2 = doppelter Spielwert, wie in der Skatordnung).
+  final int lossFactor;
+
+  /// Faktor einer Bockrunde.
+  final int bockFactor;
   const ScoreInput({
     required this.game,
     this.mit = true,
@@ -33,10 +39,12 @@ class ScoreInput {
     this.bid = 0,
     this.kontra = 0,
     this.bock = false,
+    this.lossFactor = 2,
+    this.bockFactor = 2,
   });
 
   /// Faktor aus Kontra-Kette und Bockrunde.
-  int get multiplier => (1 << kontra) * (bock ? 2 : 1);
+  int get multiplier => (1 << kontra) * (bock ? bockFactor : 1);
 }
 
 /// Spielwert nach der Skatordnung.
@@ -65,9 +73,9 @@ int scoreFor(ScoreInput i) {
     // Überreizt: Spiel verloren, Wert = kleinstes Vielfaches des Grundwerts >= Gebot.
     final b = i.game.baseValue;
     v = ((i.bid + b - 1) ~/ b) * b;
-    result = -2 * v;
+    result = -i.lossFactor * v;
   } else {
-    result = i.won ? v : -2 * v;
+    result = i.won ? v : -i.lossFactor * v;
   }
   return result * i.multiplier;
 }
@@ -93,11 +101,12 @@ RamschOutcome ramschScore({
   int? durchmarsch,
   bool jungfrau = false,
   bool bock = false,
+  int bockFactor = 2,
   bool fixed = false,
   int penalty = 23,
   bool jungfrauDouble = true,
 }) {
-  final m = bock ? 2 : 1;
+  final m = bock ? bockFactor : 1;
   final d = {for (final s in augen.keys) s: 0};
   if (durchmarsch != null) {
     d[durchmarsch] = (fixed ? penalty : 120) * m;
@@ -114,11 +123,17 @@ RamschOutcome ramschScore({
 
 /// Seeger-Fabian: Gewinner 50 + Spielwert, Verlierer −(50 + doppelter Spielwert),
 /// die Gegenspieler bekommen bei Verlust je 40.
-Map<int, int> seegerDeltas({required int declarer, required int score, required List<int> opponents}) {
-  final d = {declarer: score > 0 ? 50 + score : -50 + score};
+Map<int, int> seegerDeltas({
+  required int declarer,
+  required int score,
+  required List<int> opponents,
+  int base = 50,
+  int opp = 40,
+}) {
+  final d = {declarer: score > 0 ? base + score : -base + score};
   if (score <= 0) {
     for (final o in opponents) {
-      d[o] = 40;
+      d[o] = opp;
     }
   }
   return d;

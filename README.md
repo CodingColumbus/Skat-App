@@ -16,5 +16,10 @@ Standardmäßig gelten die klassischen Regeln. Alles ist einstellbar, mit Vorlag
 - WLAN-Mehrspieler: Nach einem Verbindungsabbruch verbindet sich der Gast automatisch neu, bis dahin spielt ein Bot.
 - Bots zählen Karten und sagen bei sehr starken Händen Schneider an.
 
+## Einstellungen als System
+- Suchfeld, Bereiche, farbiger Balken bei geänderten Werten, Zurücksetzen pro Bereich.
+- Einfach- und Experten-Modus (Experten zeigt alle Optionen).
+- Export/Import aller Einstellungen als Code, Backup inkl. Statistik und Spielstand, Rohmodus.
+
 ## Tests
 `flutter test` (Engine, Wertung, Kontra, Ramsch, Bock, Ansagen, Speichern/Rückgängig, Statistik, Export, Reconnect).

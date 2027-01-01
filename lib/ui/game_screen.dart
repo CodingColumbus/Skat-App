@@ -354,7 +354,7 @@ class _GameScreenState extends State<GameScreen> {
               child: Center(child: _chip(_gameChip(v, s))),
             ),
           if (v.bock && v.phase != Phase.roundOver)
-            Positioned(top: 8, right: 10, child: _chip('Bock ×2 · noch ${v.bockLeft}', small: true)),
+            Positioned(top: 8, right: 10, child: _chip('Bock ×${v.bockFactor} · noch ${v.bockLeft}', small: true)),
           if (s.showAugen && v.game != null && v.phase != Phase.roundOver)
             Positioned(left: 10, bottom: 8, child: _chip(v.isRamsch ? 'Deine Augen: ${v.myAugen}' : 'Augen: ${v.myAugen}', small: true)),
           if (s.seatColorsOn) Positioned(right: 10, bottom: 8, child: SeatTag('${v.names[v.mySeat]} (du)', v.mySeat, small: true)),
@@ -384,6 +384,20 @@ class _GameScreenState extends State<GameScreen> {
       );
 
   Widget _resultCard(GameView v, Settings s) {
+    final card = _resultCardInner(v, s);
+    if (!v.gameOver) return card;
+    var best = 0;
+    for (var i = 1; i < v.n; i++) {
+      if (v.totals[i] > v.totals[best]) best = i;
+    }
+    final winners = [for (var i = 0; i < v.n; i++) if (v.totals[i] == v.totals[best]) v.names[i]];
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      card,
+      _chip('Spielende! Sieger: ${winners.join(' & ')} (${v.totals[best]})'),
+    ]);
+  }
+
+  Widget _resultCardInner(GameView v, Settings s) {
     final r = v.result!;
     if (r.isRamsch) return _ramschResultCard(v, r, s);
     return Card(
@@ -402,7 +416,7 @@ class _GameScreenState extends State<GameScreen> {
             Text([
               if (r.ansage > 0) _ansageLabel(r.ansage),
               if (r.kontra > 0) '${kontraName(r.kontra)} ×${1 << r.kontra}',
-              if (r.bock) 'Bockrunde ×2',
+              if (r.bock) 'Bockrunde ×${v.bockFactor}',
             ].join(' · '), style: const TextStyle(color: Colors.deepOrange, fontWeight: FontWeight.w600)),
           Text('Spielwert ${r.gameValue} → ${r.score > 0 ? '+' : ''}${r.score}', style: const TextStyle(fontWeight: FontWeight.w600)),
           if (r.newBock > 0) Text('Neue Bockrunde: ${r.newBock} Spiele zählen doppelt', style: const TextStyle(color: Colors.deepOrange, fontSize: 12)),
@@ -429,7 +443,7 @@ class _GameScreenState extends State<GameScreen> {
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Text(r.durchmarsch != null ? 'Durchmarsch!' : 'Ramsch', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
           if (r.jungfrau) const Text('Jungfrau: Verlust doppelt', style: TextStyle(fontSize: 12)),
-          if (r.bock) const Text('Bockrunde ×2', style: TextStyle(color: Colors.deepOrange, fontWeight: FontWeight.w600)),
+          if (r.bock) Text('Bockrunde ×${v.bockFactor}', style: TextStyle(color: Colors.deepOrange, fontWeight: FontWeight.w600)),
           const SizedBox(height: 6),
           for (final seat in seats)
             Padding(
@@ -490,7 +504,7 @@ class _GameScreenState extends State<GameScreen> {
             : [_btn('Halten (${v.bid})', c.bidHold), _btn('Passen', c.bidPass, primary: false)]);
       case Phase.decide18:
         if (!mine) return _row([_waiting(v)]);
-        return _row([_btn('Spielen (18)', () => c.decide18(true)), _btn(v.ramschOn ? 'Ramsch' : 'Einwerfen', () => c.decide18(false), primary: false)]);
+        return _row([_btn('Spielen (18)', () => c.decide18(true)), if (v.ramschOn || v.einwerfenOn) _btn(v.ramschOn ? 'Ramsch' : 'Einwerfen', () => c.decide18(false), primary: false)]);
       case Phase.kontra:
         if (!mine) return _row([_waiting(v)]);
         final up = kontraName(v.kontra + 1);
@@ -533,8 +547,8 @@ class _GameScreenState extends State<GameScreen> {
     // Mögliche Ansagen: Schneider/Schwarz nur bei Hand (nicht Null), Ouvert bei Hand oder Null.
     final avail = <Ansage>[
       Ansage.keine,
-      if (handMode && _picked != null && !_picked!.isNull) ...[Ansage.schneider, Ansage.schwarz],
-      if (_picked != null && (handMode || _picked!.isNull)) Ansage.ouvert,
+      if (v.ansagenOn && handMode && _picked != null && !_picked!.isNull) ...[Ansage.schneider, Ansage.schwarz],
+      if (v.ouvertOn && _picked != null && (handMode || _picked!.isNull)) Ansage.ouvert,
     ];
     if (!avail.contains(_an)) _an = Ansage.keine;
     return Container(

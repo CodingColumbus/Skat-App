@@ -182,14 +182,14 @@ class HostServer extends ChangeNotifier {
   }
 
   /// Startet das Spiel; fehlende Spieler werden mit Bots aufgefüllt (3 Sitze, bei 4 Menschen 4 Sitze).
-  HostController startGame({required Duration botDelay, required Duration trickDelay, SkatRules rules = const SkatRules()}) {
+  HostController startGame({required Duration botDelay, required Duration trickDelay, SkatRules rules = const SkatRules(), BotConfig bots = const BotConfig()}) {
     final humans = playerNames;
     final seats = <SeatInfo>[for (final n in humans) SeatInfo(n, false)];
     var b = 0;
     while (seats.length < 3) {
       seats.add(SeatInfo(_botNames[b++ % _botNames.length], true));
     }
-    final g = SkatGame(seats: seats, rules: rules, botDelay: botDelay, trickDelay: trickDelay);
+    final g = SkatGame(seats: seats, rules: rules, bots: bots, botDelay: botDelay, trickDelay: trickDelay);
     game = g;
     started = true;
     for (var i = 0; i < clients.length; i++) {

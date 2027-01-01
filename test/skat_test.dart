@@ -1,9 +1,13 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skat_app/logic/bot.dart';
+import 'package:skat_app/logic/bot_config.dart';
 import 'package:skat_app/logic/cards.dart';
 import 'package:skat_app/logic/export.dart';
+import 'package:skat_app/logic/home_layout.dart';
+import 'package:skat_app/logic/settings_spec.dart';
 import 'package:skat_app/logic/stats.dart';
 import 'package:skat_app/net/net.dart';
 import 'package:skat_app/logic/game.dart';
@@ -860,5 +864,316 @@ void main() {
     expect(c.view!.mySeat, 1);
     c.dispose();
     hc.dispose();
+  });
+
+  group_('Paket 1: Null-Verdopplung, Verlust-Faktor, Hauptmenü', () {
+    test('Verlorene Null: doppelt (Standard) oder einfach', () {
+      const n = GameType.nullGame();
+      expect(scoreFor(const ScoreInput(game: n, won: false)), -46);
+      expect(scoreFor(const ScoreInput(game: n, won: false, lossFactor: 1)), -23);
+      expect(scoreFor(const ScoreInput(game: n, hand: true, won: false, lossFactor: 1, kontra: 1)), -70);
+      expect(scoreFor(const ScoreInput(game: n, won: true, lossFactor: 1)), 23);
+      expect(const SkatRules().lossFor(true), 2);
+      expect(const SkatRules(nullLostDouble: false).lossFor(true), 1);
+      expect(const SkatRules(nullLostDouble: false).lossFor(false), 2);
+      expect(const SkatRules(lossFactor: 3).lossFor(false), 3);
+    });
+
+    test('Verlust-Faktor auch bei Überreizen, Seeger bleibt stimmig', () {
+      const g = GameType.suit(Suit.karo);
+      expect(scoreFor(const ScoreInput(game: g, spitzen: 1, won: false, lossFactor: 1)), -18);
+      expect(scoreFor(const ScoreInput(game: g, spitzen: 1, won: true, bid: 30, lossFactor: 1)), -36);
+      expect(seegerDeltas(declarer: 0, score: -23, opponents: [1, 2]), {0: -73, 1: 40, 2: 40});
+    });
+
+    test('Engine: verlorene Null einfach bzw. doppelt gewertet', () {
+      for (final dbl in [true, false]) {
+        var lostSeen = false;
+        for (var seed = 0; seed < 40 && !lostSeen; seed++) {
+          final g = SkatGame(seats: _humans(3), rules: SkatRules(nullLostDouble: dbl), rng: Random(seed));
+          g.bidCall(g.mittelhand);
+          g.bidPass(g.vorhand);
+          g.bidPass(g.hinterhand);
+          g.playHand(g.mittelhand, const GameType.nullGame());
+          _playOut(g, Random(seed));
+          final r = g.result!;
+          if (r.score < 0) {
+            lostSeen = true;
+            expect(r.score, -r.gameValue * (dbl ? 2 : 1));
+          }
+          g.dispose();
+        }
+        expect(lostSeen, true);
+      }
+    });
+
+    test('Regeln: Speichern/Laden der neuen Felder', () {
+      const r = SkatRules(nullLostDouble: false, lossFactor: 3);
+      final b = SkatRules.decode(r.encode());
+      expect(b.nullLostDouble, false);
+      expect(b.lossFactor, 3);
+      expect(SkatRules.decode('{"lf":99}').lossFactor, 3);
+      expect(const SkatRules(nullLostDouble: false).summary.contains('Null einfach'), true);
+    });
+
+    test('Hauptmenü: Reihenfolge wird repariert, Ausblenden funktioniert', () {
+      expect(normalizeHomeOrder(['stats', 'play', 'play', 'unbekannt']).take(2).toList(), ['stats', 'play']);
+      expect(normalizeHomeOrder([]).length, homeTileIds.length);
+      expect(normalizeHomeOrder(['settings']).toSet().length, homeTileIds.length);
+      expect(visibleHomeTiles(homeTileIds, defaultHomeHidden).contains('rules'), false);
+      expect(visibleHomeTiles(homeTileIds, defaultHomeHidden).contains('play'), true);
+      expect(visibleHomeTiles(['stats', 'play'], {'play'}).first, 'stats');
+      expect(visibleHomeTiles(homeTileIds, homeTileIds.toSet()), isEmpty);
+    });
+  });
+
+  group_('Paket 2: erweiterte Regeln und Bot-Schwierigkeit', () {
+    test('Bock-Faktor 3 wirkt auf Spiele und Ramsch', () {
+      const g = GameType.suit(Suit.kreuz);
+      expect(scoreFor(const ScoreInput(game: g, spitzen: 1, won: true, bock: true, bockFactor: 3)), 72);
+      expect(scoreFor(const ScoreInput(game: g, spitzen: 1, won: true, bock: true, kontra: 1, bockFactor: 3)), 144);
+      final o = ramschScore(augen: {0: 70, 1: 30, 2: 20}, fixed: true, bock: true, bockFactor: 4);
+      expect(o.deltas, {0: -92, 1: 0, 2: 0});
+    });
+
+    test('Seeger-Werte einstellbar', () {
+      expect(seegerDeltas(declarer: 0, score: 24, opponents: [1, 2], base: 30, opp: 20), {0: 54});
+      expect(seegerDeltas(declarer: 0, score: -24, opponents: [1, 2], base: 30, opp: 20), {0: -54, 1: 20, 2: 20});
+    });
+
+    test('Ansagen und Ouvert lassen sich ausschalten', () {
+      final g = SkatGame(seats: _humans(3), rules: const SkatRules(ansagen: false), rng: Random(91));
+      g.bidCall(g.mittelhand);
+      g.bidPass(g.vorhand);
+      g.bidPass(g.hinterhand);
+      expect(g.playHand(g.mittelhand, const GameType.suit(Suit.kreuz), ansage: Ansage.schneider), false);
+      expect(g.playHand(g.mittelhand, const GameType.suit(Suit.kreuz), ansage: Ansage.ouvert), true);
+      g.dispose();
+      final h = SkatGame(seats: _humans(3), rules: const SkatRules(ouvert: false), rng: Random(92));
+      h.bidCall(h.mittelhand);
+      h.bidPass(h.vorhand);
+      h.bidPass(h.hinterhand);
+      expect(h.playHand(h.mittelhand, const GameType.suit(Suit.kreuz), ansage: Ansage.ouvert), false);
+      expect(h.playHand(h.mittelhand, const GameType.suit(Suit.kreuz), ansage: Ansage.schwarz), true);
+      expect(h.viewFor(0).ouvertOn, false);
+      expect(h.viewFor(0).ansagenOn, true);
+      h.dispose();
+    });
+
+    test('Einwerfen verboten: Vorhand muss spielen; mit Ramsch bleibt es erlaubt', () {
+      final g = SkatGame(seats: _humans(3), rules: const SkatRules(einwerfen: false), rng: Random(93));
+      g.bidPass(g.mittelhand);
+      g.bidPass(g.hinterhand);
+      expect(g.phase, Phase.decide18);
+      expect(g.decide18(g.declarer!, false), false);
+      expect(g.phase, Phase.decide18);
+      expect(g.decide18(g.declarer!, true), true);
+      g.dispose();
+      final r = SkatGame(seats: _humans(3), rules: const SkatRules(einwerfen: false, ramsch: true), rng: Random(94));
+      r.bidPass(r.mittelhand);
+      r.bidPass(r.hinterhand);
+      expect(r.decide18(r.declarer!, false), true);
+      expect(r.game!.isRamsch, true);
+      r.dispose();
+    });
+
+    test('Spielende nach Runden und nach Zielpunkten', () {
+      final g = SkatGame(seats: _humans(3), rules: const SkatRules(maxRounds: 2), rng: Random(95));
+      expect(g.isGameOver, false);
+      for (var i = 0; i < 2; i++) {
+        _toKontra(g, const GameType.suit(Suit.kreuz));
+        _playOut(g, Random(i));
+        expect(g.viewFor(0).gameOver, i == 1);
+        if (i == 0) g.nextRound();
+      }
+      g.dispose();
+      final t = SkatGame(seats: _humans(3), rules: const SkatRules(targetScore: 10), rng: Random(96));
+      expect(t.isGameOver, false);
+      t.totals[1] = 10;
+      expect(t.isGameOver, true);
+      t.dispose();
+    });
+
+    test('Regeln: neue Felder speichern/laden, Grenzen', () {
+      const r = SkatRules(bockFactor: 3, seegerBase: 30, seegerOpp: 20, ansagen: false, ouvert: false, einwerfen: false, targetScore: 500, maxRounds: 12);
+      final b = SkatRules.decode(r.encode());
+      expect(b, r);
+      expect(SkatRules.decode('{"bf":99,"ts":-5}').bockFactor, 5);
+      expect(SkatRules.decode('{"ts":-5}').targetScore, 0);
+      expect(r.anyVariant, true);
+    });
+
+    test('Bot-Stufen: Vorgaben, JSON und Eigene-Stufe', () {
+      expect(BotConfig.forLevel(BotLevel.anfaenger).countCards, false);
+      expect(BotConfig.forLevel(BotLevel.profi).risk, 1);
+      expect(BotConfig.forLevel(BotLevel.normal).mistake, 0);
+      final c = BotConfig.forLevel(BotLevel.normal).custom(mistake: 0.3);
+      expect(c.level, BotLevel.eigene);
+      final b = BotConfig.decode(c.encode());
+      expect(b.mistake, 0.3);
+      expect(b.level, BotLevel.eigene);
+      expect(BotConfig.decode('kaputt').level, BotLevel.normal);
+      expect(BotConfig.decode('{"m":9,"r":7}').mistake, 0.5);
+      expect(BotConfig.decode('{"m":9,"r":7}').risk, 2);
+    });
+
+    test('Bot-Risiko ändert das Reizlimit und Kontra-Schwelle', () {
+      final hand = [
+        const SkatCard(Suit.kreuz, Rank.bube), const SkatCard(Suit.pik, Rank.bube),
+        const SkatCard(Suit.kreuz, Rank.ass), const SkatCard(Suit.kreuz, Rank.zehn), const SkatCard(Suit.kreuz, Rank.koenig),
+        const SkatCard(Suit.kreuz, Rank.neun), const SkatCard(Suit.kreuz, Rank.acht), const SkatCard(Suit.herz, Rank.ass),
+        const SkatCard(Suit.karo, Rank.sieben), const SkatCard(Suit.pik, Rank.sieben),
+      ];
+      final base = maxBid(hand);
+      expect(base > 0, true);
+      expect(maxBid(hand, risk: 2) > base, true);
+      expect(maxBid(hand, risk: -2) < base, true);
+      expect(maxBid([const SkatCard(Suit.karo, Rank.sieben)]), 23); // schwache Hand: Null
+      expect(maxBid([const SkatCard(Suit.karo, Rank.sieben)], risk: -2) < 23, true);
+      final opp = [
+        const SkatCard(Suit.kreuz, Rank.bube), const SkatCard(Suit.pik, Rank.bube),
+        const SkatCard(Suit.karo, Rank.ass), const SkatCard(Suit.herz, Rank.ass),
+      ];
+      const g = GameType.suit(Suit.kreuz);
+      expect(botKontra(hand: opp, game: g, asDeclarer: false, level: 0, risk: 1), true);
+      expect(botKontra(hand: opp, game: g, asDeclarer: false, level: 0, risk: 0), false);
+      expect(botKontra(hand: opp, game: g, asDeclarer: false, level: 0, risk: -1), false);
+    });
+
+    test('Bot-Fehler: Anfänger spielt zufällig, Profi nie daneben; alle Stufen beenden Runden', () async {
+      for (final level in BotLevel.values) {
+        final seats = [for (var i = 0; i < 3; i++) SeatInfo('B$i', true)];
+        final g = SkatGame(
+            seats: seats,
+            rules: SkatRules.hausregeln,
+            bots: BotConfig.forLevel(level),
+            botDelay: Duration.zero,
+            trickDelay: Duration.zero,
+            rng: Random(200 + level.index));
+        var rounds = 0;
+        final end = DateTime.now().add(const Duration(seconds: 25));
+        while (rounds < 12 && DateTime.now().isBefore(end)) {
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+          if (g.phase == Phase.roundOver) {
+            rounds++;
+            _checkResult(g);
+            g.nextRound();
+          } else if (g.phase == Phase.allPassed) {
+            g.nextRound();
+          }
+        }
+        expect(rounds >= 8, true, reason: 'Stufe ${level.name}: nur $rounds Runden');
+        g.dispose();
+      }
+    });
+  });
+
+  group_('Paket 3: Einstellungen als System', () {
+    test('Standardwerte sind vollständig, eindeutig und selbst gültig', () {
+      final keys = settingSpecs.map((e) => e.key).toList();
+      expect(keys.toSet().length, keys.length);
+      final d = settingsDefaults();
+      final again = normalizeSettings(d).clean;
+      expect(again, d); // Standard bleibt bei der Prüfung unverändert
+      expect(changedKeys(d), isEmpty);
+    });
+
+    test('Jeder Eintrag verweist nur auf bekannte Schlüssel, Bereiche sind gültig', () {
+      final keys = settingSpecs.map((e) => e.key).toSet();
+      final ids = settingItems.map((e) => e.id).toList();
+      expect(ids.toSet().length, ids.length);
+      for (final it in settingItems) {
+        expect(settingCategories.contains(it.category), true, reason: it.id);
+        for (final k in it.keys) {
+          expect(keys.contains(k), true, reason: '${it.id}: $k');
+        }
+      }
+      // Jede Einstellung ist über mindestens einen Eintrag erreichbar.
+      final covered = settingItems.expand((e) => e.keys).toSet();
+      expect(keys.difference(covered), isEmpty);
+    });
+
+    test('Prüfung begrenzt Zahlen, verwirft unbrauchbare Werte und bereinigt Texte', () {
+      final r = normalizeSettings({
+        's_scale': 9,
+        's_deck': 7.6,
+        's_theme': 'dunkel',
+        's_hint': 'ja',
+        's_name': '   ',
+        's_rules': 'kaputt',
+        's_bots': '[1,2]',
+        's_homeorder': 'stats,stats,quatsch',
+        's_fremd': 1,
+      });
+      expect(r.clean['s_scale'], 1.25);
+      expect(r.clean['s_deck'], 1);
+      // Unbrauchbares wird verworfen: der bisherige Wert bleibt bestehen.
+      for (final k in ['s_theme', 's_hint', 's_name', 's_rules', 's_bots']) {
+        expect(r.clean.containsKey(k), false, reason: k);
+      }
+      expect(r.invalid.toSet(), {'s_theme', 's_hint', 's_name', 's_rules', 's_bots'});
+      expect((r.clean['s_homeorder'] as String).split(',').first, 'stats');
+      expect((r.clean['s_homeorder'] as String).split(',').length, homeTileIds.length);
+      expect(r.unknown, ['s_fremd']);
+      expect(normalizeSettings({'s_name': 'A' * 50}).clean['s_name'], 'A' * 14);
+      expect(normalizeSettings({'s_name': '  Bob '}).clean['s_name'], 'Bob');
+    });
+
+    test('Geänderte Werte werden erkannt, Reset pro Bereich lässt Vorlagen in Ruhe', () {
+      final cur = settingsDefaults();
+      cur['s_speed'] = 2;
+      cur['s_rules'] = const SkatRules(ramsch: true).encode();
+      cur['s_scale'] = 1.1;
+      expect(changedKeys(cur), {'s_speed', 's_rules', 's_scale'});
+      final reset = resetValuesFor(catRules);
+      expect(reset.containsKey('s_rules'), true);
+      expect(reset.containsKey('s_bots'), true);
+      expect(reset.containsKey('s_presets'), false); // eigene Vorlagen bleiben
+      expect(reset.containsKey('s_speed'), false);
+      expect(resetValuesFor(catFlow)['s_speed'], 1);
+    });
+
+    test('Eigene Vorlagen werden beim Import geprüft', () {
+      final bad = jsonEncode({
+        '': {'r': true},
+        'Gut': const SkatRules(ramsch: true).toJson(),
+        'LangerNameLangerNameLangerName': {'r': true},
+        'Kaputt': 5,
+      });
+      final clean = normalizeSettings({'s_presets': bad}).clean['s_presets'] as String;
+      final m = jsonDecode(clean) as Map;
+      expect(m.keys.toList(), ['Gut']);
+      expect(normalizeSettings({'s_presets': 'kein json'}).clean.containsKey('s_presets'), false);
+    });
+
+    test('Suche: Umlaute egal, mehrere Begriffe, Experten nur im Experten-Modus', () {
+      expect(searchSettingItems('farbschema', expert: false).map((e) => e.id).toList(), ['theme']);
+      expect(searchSettingItems('FARBSCHEMA', expert: false).length, 1);
+      expect(searchSettingItems('gruen', expert: false).map((e) => e.id).toList(), ['table']);
+      expect(searchSettingItems('ramsch kontra', expert: false).map((e) => e.id).toList(), ['rules']);
+      expect(searchSettingItems('doppeltipp', expert: false), isEmpty);
+      expect(searchSettingItems('doppeltipp', expert: true).map((e) => e.id).toList(), ['dtap']);
+      expect(searchSettingItems('', expert: false).length, settingItems.where((e) => !e.expert).length);
+      expect(searchSettingItems('gibtsnicht', expert: true), isEmpty);
+    });
+
+    test('Code: Export und Import sind verlustfrei, Müll wird abgelehnt', () {
+      final cur = settingsDefaults();
+      cur['s_rules'] = SkatRules.hausregeln.encode();
+      cur['s_name'] = 'Bärbel';
+      final code = encodeCode({'kind': 'settings', 'settings': cur});
+      expect(code.startsWith('SKAT1:'), true);
+      // Zeilenumbrüche und Leerzeichen (z. B. durch Messenger) stören nicht.
+      final wrapped = code.replaceAllMapped(RegExp(r'.{40}'), (m) => '${m[0]}\n ');
+      final back = decodeCode(wrapped)!;
+      expect(back['kind'], 'settings');
+      final r = normalizeSettings((back['settings'] as Map).cast<String, dynamic>());
+      expect(r.clean['s_name'], 'Bärbel');
+      expect(SkatRules.decode(r.clean['s_rules'] as String), SkatRules.hausregeln);
+      expect(decodeCode('hallo welt'), null);
+      expect(decodeCode('SKAT1:###'), null);
+      expect(decodeCode('SKAT1:${base64Url.encode(gzip.encode(utf8.encode('{"app":"andere"}')))}'), null);
+      expect(decodeCode(code.substring(0, code.length - 10)), null);
+    });
   });
 }

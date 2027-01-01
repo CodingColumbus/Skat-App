@@ -17,13 +17,13 @@ class RulesMenuScreen extends StatelessWidget {
           child: Text(t, style: TextStyle(fontWeight: FontWeight.bold, color: Theme.of(context).colorScheme.primary)),
         );
 
-    Widget stepper(String title, int value, int min, int max, ValueChanged<int> onChanged, {String? subtitle}) => ListTile(
+    Widget stepper(String title, int value, int min, int max, ValueChanged<int> onChanged, {String? subtitle, int step = 1, String zero = ''}) => ListTile(
           title: Text(title),
           subtitle: subtitle == null ? null : Text(subtitle),
           trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-            IconButton(onPressed: value > min ? () => onChanged(value - 1) : null, icon: const Icon(Icons.remove_circle_outline)),
-            SizedBox(width: 32, child: Text('$value', textAlign: TextAlign.center, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
-            IconButton(onPressed: value < max ? () => onChanged(value + 1) : null, icon: const Icon(Icons.add_circle_outline)),
+            IconButton(onPressed: value > min ? () => onChanged((value - step).clamp(min, max)) : null, icon: const Icon(Icons.remove_circle_outline)),
+            SizedBox(width: 48, child: Text(value == 0 && zero.isNotEmpty ? zero : '$value', textAlign: TextAlign.center, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
+            IconButton(onPressed: value < max ? () => onChanged((value + step).clamp(min, max)) : null, icon: const Icon(Icons.add_circle_outline)),
           ]),
         );
 
@@ -137,7 +137,7 @@ class RulesMenuScreen extends StatelessWidget {
           if (r.ramschFixed)
             stepper('Fester Wert', r.ramschPenalty, 1, 99, (v) => set(r.copyWith(ramschPenalty: v)),
                 subtitle: 'Verlierer −${r.ramschPenalty}, Durchmarsch +${r.ramschPenalty}'),
-          check('Jungfrau verdoppelt den Verlust', r.ramschJungfrau, (v) => set(r.copyWith(ramschJungfrau: v)),
+          if (s.expert) check('Jungfrau verdoppelt den Verlust', r.ramschJungfrau, (v) => set(r.copyWith(ramschJungfrau: v)),
               sub: 'Ein Spieler ohne Stich'),
         ],
         section('Kontra und Re'),
@@ -162,24 +162,77 @@ class RulesMenuScreen extends StatelessWidget {
         ),
         if (r.bock) ...[
           stepper('Bockspiele pro Auslöser', r.bockLength, 1, 12, (v) => set(r.copyWith(bockLength: v))),
+          if (s.expert) stepper('Faktor einer Bockrunde', r.bockFactor, 2, 5, (v) => set(r.copyWith(bockFactor: v)), subtitle: 'Das Spiel zählt ×${r.bockFactor}'),
           check('Auslöser: Kontra gesagt', r.bockOnKontra, (v) => set(r.copyWith(bockOnKontra: v)), sub: 'Automatisch ${r.bockLength} Bockspiele'),
           check('Auslöser: Spiel verloren', r.bockOnLost, (v) => set(r.copyWith(bockOnLost: v))),
-          check('Auslöser: Ramsch mit Durchmarsch/Jungfrau', r.bockOnRamsch, (v) => set(r.copyWith(bockOnRamsch: v))),
-          check('Bock verlängert sich in Bockrunden', r.bockStack, (v) => set(r.copyWith(bockStack: v)),
+          if (s.expert) check('Auslöser: Ramsch mit Durchmarsch/Jungfrau', r.bockOnRamsch, (v) => set(r.copyWith(bockOnRamsch: v))),
+          if (s.expert) check('Bock verlängert sich in Bockrunden', r.bockStack, (v) => set(r.copyWith(bockStack: v)),
               sub: 'Löst ein Bockspiel erneut einen Auslöser aus, kommen weitere dazu'),
         ],
         section('Wertung'),
+        SwitchListTile(
+          title: const Text('Verlorene Null zählt doppelt'),
+          subtitle: const Text('Offizielle Regel: ein. Aus: Der Verlierer bekommt den einfachen Wert (z. B. −23).'),
+          value: r.nullLostDouble,
+          onChanged: (v) => set(r.copyWith(nullLostDouble: v)),
+        ),
+        if (s.expert) ListTile(
+          title: const Text('Verlust bei Farb- und Grandspielen'),
+          subtitle: Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: SegmentedButton<int>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(value: 1, label: Text('einfach')),
+                ButtonSegment(value: 2, label: Text('doppelt')),
+                ButtonSegment(value: 3, label: Text('dreifach')),
+              ],
+              selected: {r.lossFactor},
+              onSelectionChanged: (v) => set(r.copyWith(lossFactor: v.first)),
+            ),
+          ),
+        ),
         SwitchListTile(
           title: const Text('Seeger-Fabian-Wertung'),
           subtitle: const Text('Gewinner +50 plus Spielwert, Verlierer −50 minus doppelter Spielwert, die Gegner +40'),
           value: r.seeger,
           onChanged: (v) => set(r.copyWith(seeger: v)),
         ),
+        if (s.expert && r.seeger) ...[
+          stepper('Seeger: Grundbetrag', r.seegerBase, 0, 200, (v) => set(r.copyWith(seegerBase: v)), step: 10, subtitle: 'Gewinner +Betrag plus Spielwert, Verlierer −Betrag minus Verlust'),
+          stepper('Seeger: Punkte der Gegner', r.seegerOpp, 0, 200, (v) => set(r.copyWith(seegerOpp: v)), step: 10, subtitle: 'Jeder Gegner bekommt das bei verlorenem Spiel'),
+        ],
+        if (s.expert) ...[
         section('Ansagen'),
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 16),
-          child: Text('Schneider, Schwarz und Ouvert wählst du beim Hand-Spiel direkt in der Spielauswahl (Null Ouvert auch nach dem Drücken).'),
+        SwitchListTile(
+          title: const Text('Schneider und Schwarz ansagen'),
+          subtitle: const Text('Beim Hand-Spiel wählbar, wird bei der Spielauswahl angeboten'),
+          value: r.ansagen,
+          onChanged: (v) => set(r.copyWith(ansagen: v)),
         ),
+        SwitchListTile(
+          title: const Text('Ouvert erlaubt'),
+          subtitle: const Text('Spiel mit offenen Karten (Farbe/Grand nur mit Hand, Null auch nach dem Drücken)'),
+          value: r.ouvert,
+          onChanged: (v) => set(r.copyWith(ouvert: v)),
+        ),
+        section('Spielablauf'),
+        SwitchListTile(
+          title: const Text('Einwerfen erlaubt'),
+          subtitle: Text(r.ramsch ? 'Bei eingeschaltetem Ramsch wird stattdessen Ramsch gespielt' : 'Aus: Vorhand muss spielen, wenn alle passen'),
+          value: r.einwerfen || r.ramsch,
+          onChanged: r.ramsch ? null : (v) => set(r.copyWith(einwerfen: v)),
+        ),
+        stepper('Spielende: Zielpunkte', r.targetScore, 0, 5000, (v) => set(r.copyWith(targetScore: v)), step: 50, zero: 'aus', subtitle: 'Sobald ein Spieler die Punktzahl erreicht, wird das Spielende angezeigt'),
+        stepper('Spielende: Rundenzahl', r.maxRounds, 0, 200, (v) => set(r.copyWith(maxRounds: v)), step: 1, zero: 'aus', subtitle: 'Nach dieser Zahl gespielter Runden wird das Spielende angezeigt'),
+        ],
+        if (!s.expert)
+          ListTile(
+            leading: const Icon(Icons.tune),
+            title: const Text('Mehr Optionen'),
+            subtitle: const Text('Ansagen, Spielende, Bock-Faktor, Seeger-Werte und mehr gibt es im Experten-Modus'),
+            trailing: TextButton(onPressed: () => s.update(() => s.expert = true), child: const Text('Einschalten')),
+          ),
         const SizedBox(height: 8),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),

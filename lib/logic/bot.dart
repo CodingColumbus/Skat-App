@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'cards.dart';
 import 'models.dart' show Ansage;
 import 'rules.dart';
@@ -51,7 +52,10 @@ GameChoice? bestGame(List<SkatCard> hand) {
 }
 
 /// Höchstes Gebot, bis zu dem ein Bot mitgeht (0 = nie).
-int maxBid(List<SkatCard> hand) => bestGame(hand)?.value ?? 0;
+int maxBid(List<SkatCard> hand, {int risk = 0}) {
+  final v = bestGame(hand)?.value ?? 0;
+  return v == 0 ? 0 : (v * (1 + 0.12 * risk)).round();
+}
 
 /// Wählt zwei Karten zum Drücken aus 12 Karten.
 List<SkatCard> chooseDiscard(List<SkatCard> twelve, GameType g) {
@@ -97,9 +101,13 @@ SkatCard botPlay({
   required int declarer,
   required GameType game,
   List<SkatCard> played = const [],
+  double mistake = 0,
+  Random? rng,
 }) {
   final legal = legalMoves(hand, trick, game);
   if (legal.length == 1) return legal.first;
+  // Anfänger-Fehler: gelegentlich eine zufällige erlaubte Karte.
+  if (mistake > 0 && rng != null && rng.nextDouble() < mistake) return legal[rng.nextInt(legal.length)];
   if (game.isRamsch) return _ramschPlay(legal, trick, game);
   final amDeclarer = seat == declarer;
 
@@ -233,20 +241,23 @@ bool botKontra({
   required GameType game,
   required bool asDeclarer,
   required int level,
+  int risk = 0,
 }) {
   if (game.isNull || game.isRamsch) return false;
   final j = _jacks(hand);
   if (asDeclarer) {
     return level == 1 && j >= 3 && _trumpCount(hand, game) >= 6;
   }
+  if (risk < 0) return level == 0 && j >= 3 && _aces(hand) >= 2;
+  if (risk > 0) return level == 0 && (j >= 3 || (j >= 2 && _aces(hand) >= 2));
   return level == 0 && (j >= 3 || (j >= 2 && _aces(hand) >= 3));
 }
 
 /// Ansage bei einem Handspiel: nur bei sehr starken Händen Schneider ansagen.
-Ansage botAnsage(List<SkatCard> hand, GameType g) {
-  if (g.isNull || g.isRamsch) return Ansage.keine;
+Ansage botAnsage(List<SkatCard> hand, GameType g, {int risk = 0}) {
+  if (g.isNull || g.isRamsch || risk < 0) return Ansage.keine;
   final j = _jacks(hand);
   final t = _trumpCount(hand, g);
-  if (j >= 3 && t >= 7 && _aces(hand) >= 2) return Ansage.schneider;
+  if (j >= 3 && t >= (risk > 0 ? 6 : 7) && _aces(hand) >= 2) return Ansage.schneider;
   return Ansage.keine;
 }

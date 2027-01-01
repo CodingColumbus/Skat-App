@@ -4,6 +4,8 @@ import 'net/controller.dart';
 import 'state/settings.dart';
 import 'state/storage.dart';
 import 'ui/game_screen.dart';
+import 'logic/home_layout.dart';
+import 'ui/home_customize_screen.dart';
 import 'ui/rules_menu_screen.dart';
 import 'ui/stats_screen.dart';
 import 'ui/online_screens.dart';
@@ -87,9 +89,19 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _resume(SavedGame g) {
     final s = SettingsScope.of(context);
-    final game = g.restore(botDelay: s.botDelay, trickDelay: s.trickDelay);
+    final game = g.restore(botDelay: s.botDelay, trickDelay: s.trickDelay)..bots = s.bots;
     Navigator.push(context, MaterialPageRoute(builder: (_) => GameScreen(controller: LocalController(game, persist: true)))).then((_) => _reload());
   }
+
+  Widget _page(String id) => switch (id) {
+        'play' => const SetupScreen(),
+        'online' => const OnlineMenuScreen(),
+        'scorer' => const ScorerScreen(),
+        'stats' => const StatsScreen(),
+        'rules' => const RulesMenuScreen(),
+        'rulesRead' => const RulesScreen(),
+        _ => const SettingsScreen(),
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -117,6 +129,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         );
     final g = saved;
+    final settings = SettingsScope.of(context);
     return Scaffold(
       body: SafeArea(
         child: ListView(
@@ -158,19 +171,16 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(height: 10),
             ],
-            tile(Icons.style, 'Spielen', '1 bis 4 Spieler an einem Handy, Rest Bots', const SetupScreen(), primary: true),
-            const SizedBox(height: 10),
-            tile(Icons.wifi_tethering, 'Mehrspieler (WLAN)', 'Mit Freunden auf mehreren Handys, Android + iPhone', const OnlineMenuScreen()),
-            const SizedBox(height: 10),
-            tile(Icons.edit_note, 'Punkte notieren', 'Mit Namen, Auto-Wertung, Export', const ScorerScreen()),
-            const SizedBox(height: 10),
-            tile(Icons.rule, 'Regeln einstellen', 'Ramsch, Kontra, Bockrunden, Vorlagen', const RulesMenuScreen()),
-            const SizedBox(height: 10),
-            tile(Icons.bar_chart, 'Statistik', 'Siege, Punkte, Spielarten', const StatsScreen()),
-            const SizedBox(height: 10),
-            tile(Icons.menu_book, 'Regeln lesen', 'Kurz erklärt', const RulesScreen()),
-            const SizedBox(height: 10),
-            tile(Icons.settings, 'Einstellungen', 'Kartenblatt, Design, Tempo, Hilfen', const SettingsScreen()),
+            for (final id in visibleHomeTiles(settings.homeOrder, settings.homeHidden)) ...[
+              tile(homeTileInfo[id]!.$1, homeTileInfo[id]!.$2, homeTileInfo[id]!.$3, _page(id), primary: id == 'play'),
+              const SizedBox(height: 10),
+            ],
+            if (settings.homeHidden.contains('settings'))
+              TextButton.icon(
+                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen())).then((_) => _reload()),
+                icon: const Icon(Icons.settings),
+                label: const Text('Einstellungen'),
+              ),
           ],
         ),
       ),

@@ -42,6 +42,8 @@ class GameView {
   final List<SkatCard> openHand;
   final List<HistoryEntry> history;
   final bool ramschFixed;
+  final int bockFactor;
+  final bool ansagenOn, ouvertOn, einwerfenOn, gameOver;
 
   const GameView({
     required this.n,
@@ -83,6 +85,11 @@ class GameView {
     this.openHand = const [],
     this.history = const [],
     this.ramschFixed = true,
+    this.bockFactor = 2,
+    this.ansagenOn = true,
+    this.ouvertOn = true,
+    this.einwerfenOn = true,
+    this.gameOver = false,
   });
 
   bool get isRamsch => game?.isRamsch ?? false;
@@ -129,6 +136,11 @@ class GameView {
         'oh': cardsToJson(openHand),
         'hi': [for (final h in history) h.toJson()],
         'rf': ramschFixed,
+        'bf': bockFactor,
+        'aO': ansagenOn,
+        'oO': ouvertOn,
+        'eO': einwerfenOn,
+        'go': gameOver,
       };
 
   factory GameView.fromJson(Map<String, dynamic> j) => GameView(
@@ -171,5 +183,10 @@ class GameView {
         openHand: j['oh'] == null ? const [] : cardsFromJson(j['oh']),
         history: j['hi'] == null ? const [] : [for (final h in (j['hi'] as List)) HistoryEntry.fromJson((h as Map).cast<String, dynamic>())],
         ramschFixed: j['rf'] as bool? ?? true,
+        bockFactor: j['bf'] as int? ?? 2,
+        ansagenOn: j['aO'] as bool? ?? true,
+        ouvertOn: j['oO'] as bool? ?? true,
+        einwerfenOn: j['eO'] as bool? ?? true,
+        gameOver: j['go'] as bool? ?? false,
       );
 }

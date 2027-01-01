@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'bot.dart';
+import 'bot_config.dart';
 import 'cards.dart';
 import 'house_rules.dart';
 import 'models.dart';
@@ -8,6 +9,7 @@ import 'rules.dart';
 import 'scoring.dart';
 import 'view.dart';
 
+export 'bot_config.dart';
 export 'house_rules.dart';
 export 'models.dart';
 
@@ -18,6 +20,7 @@ class SkatGame extends ChangeNotifier {
     required List<SeatInfo> seats,
     Random? rng,
     this.rules = const SkatRules(),
+    this.bots = const BotConfig(),
     this.botDelay = const Duration(milliseconds: 700),
     this.trickDelay = const Duration(milliseconds: 1400),
   })  : assert(seats.length == 3 || seats.length == 4),
@@ -32,6 +35,7 @@ class SkatGame extends ChangeNotifier {
   /// Stellt ein gespeichertes Spiel wieder her (siehe [toJson]).
   SkatGame.restore(
     Map<String, dynamic> j, {
+    this.bots = const BotConfig(),
     this.botDelay = const Duration(milliseconds: 700),
     this.trickDelay = const Duration(milliseconds: 1400),
   })  : n = j['n'] as int,
@@ -46,6 +50,9 @@ class SkatGame extends ChangeNotifier {
 
   final int n;
   final SkatRules rules;
+
+  /// Stärke der Bots (änderbar, gehört nicht zum Spielstand).
+  BotConfig bots;
   final List<SeatInfo> seats;
   final Random _rng;
   Duration botDelay;
@@ -169,7 +176,7 @@ class SkatGame extends ChangeNotifier {
     turn = vorhand;
     phase = Phase.bidding;
     round++;
-    message = 'Neue Runde${bockRound ? ' (Bockrunde, zählt doppelt)' : ''}. ${name(mittelhand)} beginnt mit dem Reizen.';
+    message = 'Neue Runde${bockRound ? ' (Bockrunde, zählt ×${rules.bockFactor})' : ''}. ${name(mittelhand)} beginnt mit dem Reizen.';
     _changed();
   }
 
@@ -229,6 +236,7 @@ class SkatGame extends ChangeNotifier {
   bool decide18(int seat, bool play) {
     if (phase != Phase.decide18 || seat != declarer) return false;
     if (!play) {
+      if (!rules.ramsch && !rules.einwerfen) return false; // Einwerfen nicht erlaubt
       if (rules.ramsch) {
         _startRamsch();
         return true;
@@ -262,8 +270,8 @@ class SkatGame extends ChangeNotifier {
     if (g.isRamsch) return false;
     return switch (a) {
       Ansage.keine => true,
-      Ansage.schneider || Ansage.schwarz => hand && !g.isNull,
-      Ansage.ouvert => hand || g.isNull,
+      Ansage.schneider || Ansage.schwarz => rules.ansagen && hand && !g.isNull,
+      Ansage.ouvert => rules.ouvert && (hand || g.isNull),
     };
   }
 
@@ -447,13 +455,15 @@ class SkatGame extends ChangeNotifier {
       bid: bid,
       kontra: kontraLevel,
       bock: bockRound,
+      bockFactor: rules.bockFactor,
+      lossFactor: rules.lossFor(g.isNull),
       schneiderAnsage: schneiderAn,
       schwarzAnsage: schwarzAn,
       ouvert: ansage == Ansage.ouvert,
     );
     final score = scoreFor(input);
     final deltas = rules.seeger
-        ? seegerDeltas(declarer: d, score: score, opponents: opponents)
+        ? seegerDeltas(declarer: d, score: score, opponents: opponents, base: rules.seegerBase, opp: rules.seegerOpp)
         : {d: score};
     for (final e in deltas.entries) {
       totals[e.key] += e.value;
@@ -502,6 +512,7 @@ class SkatGame extends ChangeNotifier {
       durchmarsch: marsch.isEmpty ? null : marsch.first,
       jungfrau: jungfrau,
       bock: bockRound,
+      bockFactor: rules.bockFactor,
       fixed: rules.ramschFixed,
       penalty: rules.ramschPenalty,
       jungfrauDouble: rules.ramschJungfrau,
@@ -544,6 +555,11 @@ class SkatGame extends ChangeNotifier {
       message = '${out.losers.map(name).join(' und ')} verliert${out.losers.length > 1 ? 'en' : ''} den Ramsch.';
     }
   }
+
+  /// Spielende erreicht (Zielpunkte oder Rundenzahl laut Regeln).
+  bool get isGameOver =>
+      (rules.maxRounds > 0 && history.length >= rules.maxRounds) ||
+      (rules.targetScore > 0 && totals.any((t) => t >= rules.targetScore));
 
   void _addHistory(String desc, Map<int, int> deltas) {
     final l = List.filled(n, 0);
@@ -622,6 +638,11 @@ class SkatGame extends ChangeNotifier {
           : const [],
       history: List.of(history),
       ramschFixed: rules.ramschFixed,
+      bockFactor: rules.bockFactor,
+      ansagenOn: rules.ansagen,
+      ouvertOn: rules.ouvert,
+      einwerfenOn: rules.einwerfen,
+      gameOver: isGameOver,
     );
   }
 
@@ -660,21 +681,21 @@ class SkatGame extends ChangeNotifier {
     if (a == null || !seats[a].isBot) return;
     switch (phase) {
       case Phase.bidding:
-        final limit = maxBid(hands[a]);
+        final limit = maxBid(hands[a], risk: bots.risk);
         if (callerToAct) {
           nextBid <= limit ? bidCall(a) : bidPass(a);
         } else {
           bid <= limit ? bidHold(a) : bidPass(a);
         }
       case Phase.decide18:
-        decide18(a, bestGame(hands[a]) != null || _rng.nextBool());
+        decide18(a, (!rules.ramsch && !rules.einwerfen) || bestGame(hands[a]) != null || _rng.nextBool());
       case Phase.kontra:
-        final up = botKontra(hand: hands[a], game: game!, asDeclarer: a == declarer, level: kontraLevel);
+        final up = botKontra(hand: hands[a], game: game!, asDeclarer: a == declarer, level: kontraLevel, risk: bots.risk);
         up ? kontraCall(a) : kontraPass(a);
       case Phase.handDecision:
         final choice = bestGame(hands[a]);
-        if (choice != null && choice.value >= bid && choice.value >= 48 && !choice.game.isNull) {
-          playHand(a, choice.game, ansage: botAnsage(hands[a], choice.game));
+        if (choice != null && choice.value >= bid && choice.value >= 48 - 6 * bots.risk && !choice.game.isNull) {
+          playHand(a, choice.game, ansage: rules.ansagen ? botAnsage(hands[a], choice.game, risk: bots.risk) : Ansage.keine);
         } else {
           pickUpSkat(a);
         }
@@ -692,7 +713,9 @@ class SkatGame extends ChangeNotifier {
           seat: a,
           declarer: declarer ?? -1,
           game: game!,
-          played: [...played, if (a == declarer) ...discarded],
+          played: bots.countCards ? [...played, if (a == declarer) ...discarded] : const [],
+          mistake: bots.mistake,
+          rng: _rng,
         );
         playCard(a, c);
       default:

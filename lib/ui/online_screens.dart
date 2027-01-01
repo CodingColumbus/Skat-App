@@ -63,7 +63,7 @@ class _HostLobbyScreenState extends State<HostLobbyScreen> {
 
   void _start() {
     final s = SettingsScope.of(context);
-    final hc = server!.startGame(botDelay: s.botDelay, trickDelay: s.trickDelay, rules: s.rules);
+    final hc = server!.startGame(botDelay: s.botDelay, trickDelay: s.trickDelay, rules: s.rules, bots: s.bots);
     handedOver = true;
     Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => GameScreen(controller: hc)));
   }

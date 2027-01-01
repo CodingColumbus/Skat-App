@@ -43,7 +43,7 @@ class _SetupScreenState extends State<SetupScreen> {
     while (list.length < 3) {
       list.add(SeatInfo(_botPool[b++], true));
     }
-    final g = SkatGame(seats: list, rules: s.rules, botDelay: s.botDelay, trickDelay: s.trickDelay);
+    final g = SkatGame(seats: list, rules: s.rules, bots: s.bots, botDelay: s.botDelay, trickDelay: s.trickDelay);
     Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => GameScreen(controller: LocalController(g, persist: true))));
   }
 

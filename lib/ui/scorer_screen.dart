@@ -246,6 +246,7 @@ class _EntrySheetState extends State<_EntrySheet> {
   late final List<TextEditingController> manualCtrls = [for (final _ in widget.names) TextEditingController(text: '0')];
 
   ScoreInput get input => ScoreInput(
+        lossFactor: SettingsScope.of(context).rules.lossFor(game.isNull),
         game: game,
         mit: mit,
         spitzen: spitzen,
@@ -259,6 +260,7 @@ class _EntrySheetState extends State<_EntrySheet> {
         bid: int.tryParse(bid.text) ?? 0,
         kontra: kontra,
         bock: bock,
+        bockFactor: SettingsScope.of(context).rules.bockFactor,
       );
 
   List<int> deltas() {
@@ -277,6 +279,7 @@ class _EntrySheetState extends State<_EntrySheet> {
         durchmarsch: durchmarsch,
         jungfrau: jungfrau,
         bock: bock,
+        bockFactor: rr.bockFactor,
         fixed: rr.ramschFixed,
         penalty: rr.ramschPenalty,
         jungfrauDouble: rr.ramschJungfrau,
@@ -289,7 +292,7 @@ class _EntrySheetState extends State<_EntrySheet> {
     final v = gameValue(input) * input.multiplier;
     if (widget.seeger) {
       final base = scoreFor(input);
-      d[declarer] = won && base > 0 ? 50 + v : -(50 + (base < 0 ? -base : 2 * v));
+      d[declarer] = won && base > 0 ? 50 + v : -(50 + (base < 0 ? -base : input.lossFactor * v));
       if (!(won && base > 0)) {
         for (var i = 0; i < n; i++) {
           if (i != declarer && i != sitsOut) d[i] = 40;
@@ -509,7 +512,7 @@ class _EntrySheetState extends State<_EntrySheet> {
                   selected: kontra == k,
                   onSelected: (_) => setState(() => kontra = k),
                 ),
-              FilterChip(label: const Text('Bockrunde ×2'), selected: bock, onSelected: (v) => setState(() => bock = v)),
+              FilterChip(label: Text('Bockrunde ×${SettingsScope.of(context).rules.bockFactor}'), selected: bock, onSelected: (v) => setState(() => bock = v)),
             ]),
             const SizedBox(height: 12),
             TextField(

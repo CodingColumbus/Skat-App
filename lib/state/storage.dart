@@ -32,6 +32,27 @@ class SavedGame {
     }
   }
 
+  /// Rohdaten für das Backup (oder null).
+  static Future<String?> raw() async {
+    try {
+      return (await SharedPreferences.getInstance()).getString(_key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Spielt einen gesicherten Stand ein, nur wenn er lesbar ist.
+  static Future<bool> setRaw(String s) async {
+    try {
+      final j = jsonDecode(s) as Map<String, dynamic>;
+      SkatGame.restore((j['g'] as Map).cast<String, dynamic>()).dispose();
+      await (await SharedPreferences.getInstance()).setString(_key, s);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<void> clear() async {
     try {
       final p = await SharedPreferences.getInstance();
@@ -73,6 +94,11 @@ class StatsStore {
     b.recordRound(g, seats);
     await _save(b);
   }
+
+  static Future<String> raw() async => (await load()).encode();
+
+  /// Ersetzt die Statistik durch gesicherte Daten (vorher geprüft).
+  static Future<void> setRaw(String s) async => _save(StatsBook.decode(s));
 
   static Future<void> reset() async {
     try {
